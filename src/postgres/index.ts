@@ -37,6 +37,7 @@ export {
   type StartupOptions,
   type StartupResult,
   type UnstampedAdapter,
+  upgradeStorageTo,
   writeWorld
 } from "./migrator.ts"
 export { Storage, storageLayer, withStorage } from "./storage.ts"

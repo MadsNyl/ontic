@@ -34,6 +34,8 @@ export interface Names {
   readonly rowSequence: string
   /** The trigger function that refuses updates and deletes of append-only rows. */
   readonly appendOnlyFunction: string
+  /** The comment marking a unique or no-overlap rule's constraint as Ontic's (`<prefix>:rule`). */
+  readonly ruleMark: string
   /** The comment marking a CHECK as the engine's own versioned NOT NULL check. */
   readonly versionedNotNull: string
   /** A temporary table name used while renaming tables that trade names. */
@@ -73,6 +75,7 @@ export const names = (config: StorageConfig = {}): Names => {
     rowSequence: `${prefix}_row_seq`,
     appendOnlyFunction: `${prefix}_append_only`,
     versionedNotNull: `${prefix}:versioned-not-null`,
+    ruleMark: `${prefix}:rule`,
     tempTable: (n) => `__${prefix}_table_${n}`,
     tempColumn: (n) => `__${prefix}_rename_${n}`,
     indexName: (rule) => `${prefix}_${rule}`,

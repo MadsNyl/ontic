@@ -172,6 +172,7 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
   const create = target.constraints.filter((c) => !kept.has(c.name))
   for (const c of [...create.filter((c) => c.name.endsWith("_fk")), ...create.filter((c) => !c.name.endsWith("_fk"))]) {
     after.push(appendOnly.has(c.table) && !fresh.has(c.table) && c.create.includes(" CHECK (") ? guarded(c.create, newSpec.version) : c.create)
+    if (c.mark) after.push(c.mark)
   }
   return { from: oldSpec.version, to: newSpec.version, before, after }
 }

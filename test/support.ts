@@ -292,3 +292,19 @@ export const expectCatalogParity = (o: Ontology) =>
     expect(yield* probeVersionedChecks).toEqual([])
     return { migrated, fresh }
   })
+
+// ---------------------------------------------------------------- the preview tarball's database
+
+/**
+ * A library database exactly as the preview tarball (ontic c5da1c0) left it:
+ * its DDL (unique rules as plain unique indexes named by the rule alone, no
+ * created_seq, no lock_key), bookkeeping and rows. Made by
+ * test/fixtures/make-preview-fixture.ts.txt from a checkout of c5da1c0.
+ */
+export const previewStatements = (): ReadonlyArray<string> => read("./fixtures/preview-c5da1c0.json").statements
+
+export const installPreview = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* resetSchema
+  yield* sql.withTransaction(Effect.forEach(previewStatements(), (s) => sql.unsafe(s).unprepared, { discard: true }))
+})

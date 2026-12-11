@@ -62,6 +62,8 @@ export interface ConstraintDef {
   readonly references?: string
   /** Backed by an index, whose name is schema-wide (UNIQUE indexes, EXCLUDE constraints). */
   readonly index?: boolean
+  /** The statement that marks it as Ontic's (a COMMENT), run after `create`. */
+  readonly mark?: string
 }
 
 export interface TableDef {
@@ -163,6 +165,7 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
           name,
           table: t,
           index: true,
+          mark: `COMMENT ON CONSTRAINT ${ident(name)} ON ${ident(t)} IS '${n.ruleMark}';`,
           create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING btree (${c.fields.map((f) => `${ident(columnName(f))} WITH =`).join(", ")})${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""} DEFERRABLE INITIALLY DEFERRED;`,
           drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
         })
@@ -183,6 +186,7 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
             name,
             table: t,
             index: true,
+            mark: `COMMENT ON CONSTRAINT ${ident(name)} ON ${ident(t)} IS '${n.ruleMark}';`,
             create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING gist (${ident(columnName(c.key[0]!))} WITH =, tstzrange(${ident(columnName(c.start))}, ${ident(columnName(c.end))}) WITH &&)${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""} DEFERRABLE INITIALLY DEFERRED;`,
             drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
           })
@@ -293,7 +297,7 @@ export const ddl = (spec: SpecShape, n: Names = names()): DdlReport => {
   }
   // Foreign keys first (they only need the tables), then indexes and table-level rules in declaration order.
   for (const c of separate) if (c.name.endsWith("_fk")) statements.push(c.create)
-  for (const c of separate) if (!c.name.endsWith("_fk") && !c.name.endsWith("_append_only")) statements.push(c.create)
+  for (const c of separate) if (!c.name.endsWith("_fk") && !c.name.endsWith("_append_only")) statements.push(c.create, ...(c.mark ? [c.mark] : []))
   return {
     sql: [`-- Generated from the ${schema.name} ontology (version ${schema.version}). Do not edit.`, ...statements].join("\n\n") + "\n",
     statements,
