@@ -52,11 +52,20 @@ development and tests.
    A backfill may return `unresolved("why")` when the data does not say: the
    row is reported and the migration refused rather than guessed.
 
-5. `ontic migrate --dry-run` runs the whole migration in a transaction that is
-   always rolled back; `--dry-run --disposable` applies it for real on a copy
-   (PGlite: a copied directory; Postgres: `CREATE DATABASE … TEMPLATE`, which
-   needs no other session on the source). Only `--disposable` is the strong
-   guarantee: it commits.
+5. `ontic migrate --dry-run` plans the migration once, under the lock, then
+   applies exactly that plan (structural SQL, data step, deferred constraints,
+   readback) in a transaction that is always rolled back: the plan it prints
+   is the one it validated. Every transactional change is undone, but
+   **sequence values are not**: Postgres sequences are not transactional, so
+   the ids the outbox and the row sequence (`<prefix>_row_seq`) handed out
+   are consumed on the real database (gaps; nothing depends on them being
+   dense). And what happens only at `COMMIT` cannot happen in a transaction
+   that never commits.
+
+   `--dry-run --disposable` applies it for real on a copy and commits (PGlite:
+   a copied directory, refused while a PGlite has it open; Postgres:
+   `CREATE DATABASE … TEMPLATE`, which needs no other session on the source).
+   It is the strong guarantee, and leaves the real database's sequences alone.
 6. Deploy. The engine migrates at startup (or run `ontic migrate`). If the
    path is invalid or the migrated data breaks any rule of the new version,
    nothing is written and the engine refuses to start, with the report.

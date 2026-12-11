@@ -875,7 +875,15 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
     return yield* sql.withTransaction(Effect.gen(function*() {
       yield* lock
       yield* checkLockKey(true)
-      const plan = yield* planMigration(target, history, options)
+      return yield* applyPlanned(target, history, options, yield* planMigration(target, history, options))
+    }))
+  }).pipe(Effect.mapError(fail))
+
+/** Apply a plan made in this transaction, under the lock (the apply, and the dry run that rolls it back). */
+const applyPlanned = (target: Ontology, history: SpecHistory, options: MigrationOptions, plan: MigrationPlan) =>
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    return yield* sql.withTransaction(Effect.gen(function*() {
       yield* upgradeStorage(plan.steps[0]!.from)
       if (plan.adopted) yield* verifyAdoption(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {
@@ -1072,9 +1080,12 @@ export const dryRunMigration = (target: Ontology, history: SpecHistory, options:
     const outside = yield* Effect.exit(ownTransaction("dry run"))
     if (outside._tag === "Failure") return { applied: false, error: describeError(Cause.squash(outside.cause)) }
     const exit = yield* Effect.exit(sql.withTransaction(Effect.gen(function*() {
+      // Planned once, under the lock; that plan is applied and reported (same clock reading, same ids).
+      yield* lock
+      yield* checkLockKey(true)
       const plan = yield* Effect.exit(planMigration(target, history, options))
       if (plan._tag === "Failure") return yield* new DryRunDone({ applied: false, error: describeError(Cause.squash(plan.cause)) })
-      const applied = yield* Effect.exit(applyOwned(target, history, options))
+      const applied = yield* Effect.exit(applyPlanned(target, history, options, plan.value))
       return yield* new DryRunDone({
         applied: applied._tag === "Success",
         plan: plan.value,
