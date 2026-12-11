@@ -1,0 +1,123 @@
+/**
+ * What the database enforces on a spec's tables, read from `pg_catalog` and
+ * normalised, so a database can be compared with a fresh install of a
+ * version: used before Ontic takes over tables it did not stamp (an empty
+ * install left without a stamp, or data an adapter adopts).
+ */
+import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
+import { ddl, type SpecShape, schemaOf } from "../sql/ddl.ts"
+import type { Names } from "../sql/names.ts"
+import { Storage } from "./storage.ts"
+
+export interface Catalog {
+  readonly columns: ReadonlyArray<string>
+  readonly constraints: ReadonlyArray<string>
+  readonly indexes: ReadonlyArray<string>
+  readonly triggers: ReadonlyArray<string>
+}
+
+const VERSIONED = /^CHECK \(\(\(spec_version < (\d+)\) OR \((.*) IS NOT NULL\)\)\)$/
+
+/**
+ * The catalog of `tables` in the current schema. Versioned checks on
+ * append-only tables (`spec_version < N OR …`, from migrations) are read as
+ * what they enforce for rows of `version`: a required column, or the plain
+ * CHECK. With `ignoreVersionColumn`, append-only tables' `spec_version`
+ * columns are left out (data written before rows were stamped lacks them; a
+ * migration adds them).
+ */
+export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly version?: number; readonly ignoreVersionColumn?: boolean } = {}) =>
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const q = <A extends object>(text: string, params: ReadonlyArray<unknown> = []) => sql.unsafe<A>(text, params).unprepared
+    const list = tables.length ? tables : ["\u0000none"]
+    const app = `n.nspname = current_schema() AND c.relname = ANY($1::text[])`
+    const columns = yield* q<{ t: string; c: string; type: string; nn: boolean; def: string | null }>(
+      `SELECT c.relname AS t, a.attname AS c, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS nn, pg_get_expr(d.adbin, d.adrelid) AS def
+       FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE ${app} AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped`,
+      [list]
+    )
+    const constraints = yield* q<{ t: string; name: string; type: string; def: string }>(
+      `SELECT c.relname AS t, k.conname AS name, k.contype AS type, pg_get_constraintdef(k.oid) AS def
+       FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${app} AND k.contype <> 'n'`,
+      [list]
+    )
+    const indexes = yield* q<{ t: string; name: string; def: string }>(
+      `SELECT c.relname AS t, i.relname AS name, pg_get_indexdef(x.indexrelid) AS def
+       FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = x.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE ${app} AND NOT x.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = x.indexrelid)`,
+      [list]
+    )
+    const triggers = yield* q<{ t: string; name: string; def: string }>(
+      `SELECT c.relname AS t, g.tgname AS name, pg_get_triggerdef(g.oid) AS def
+       FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${app} AND NOT g.tgisinternal`,
+      [list]
+    )
+    const version = options.version ?? Number.POSITIVE_INFINITY
+    const binding = (def: string) => {
+      const n = /^CHECK \(\(\(spec_version < (\d+)\) OR /.exec(def)?.[1]
+      return n !== undefined && Number(n) <= version
+    }
+    const required = new Set(constraints.flatMap((k) => {
+      const m = VERSIONED.exec(k.def)
+      return m && binding(k.def) ? [`${k.t}.${m[2]!.replace(/^"(.*)"$/, "$1")}`] : []
+    }))
+    const unguard = (def: string) => (binding(def) ? def.replace(/^CHECK \(\(\(spec_version < \d+\) OR (.*)\)\)$/, "CHECK ($1)") : def)
+    const sorted = (xs: ReadonlyArray<string>) => [...xs].sort()
+    const local = (def: string) => def.replace(/ ON \w+\./, " ON ").replace(/FUNCTION \w+\./, "FUNCTION ")
+    return {
+      columns: sorted(columns.filter((c) => !(options.ignoreVersionColumn && c.c === "spec_version")).map((c) =>
+        `${c.t}.${c.c} ${c.type}${c.nn || required.has(`${c.t}.${c.c}`) ? " NOT NULL" : ""}${c.def ? ` DEFAULT ${c.def}` : ""}`
+      )),
+      constraints: sorted(constraints.filter((k) => !(VERSIONED.test(k.def) && binding(k.def))).map((k) => `${k.t} ${k.name} ${k.type} ${unguard(k.def)}`)),
+      indexes: sorted(indexes.map((i) => `${i.t} ${i.name} ${local(i.def)}`)),
+      triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${local(g.def)}`))
+    } satisfies Catalog
+  })
+
+/**
+ * The catalog of a fresh install of `spec`, made in a scratch schema inside
+ * the caller's transaction (savepoint) and dropped again.
+ */
+export const freshCatalogOf = (spec: SpecShape, options: { readonly ignoreVersionColumn?: boolean } = {}) =>
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const n: Names = yield* Storage
+    const scratch = `${n.prefix}_catalog_${crypto.randomUUID().slice(0, 8)}`
+    const tables = schemaOf(spec, n).tables.map((t) => t.name)
+    return yield* sql.withTransaction(Effect.gen(function*() {
+      const path = (yield* sql.unsafe<{ p: string }>(`SELECT current_setting('search_path') AS p`).unprepared)[0]!.p
+      yield* sql.unsafe(`CREATE SCHEMA "${scratch}"`).unprepared
+      yield* sql.unsafe(`SET LOCAL search_path TO "${scratch}", ${path}`).unprepared
+      for (const statement of ddl(spec, n).statements) yield* sql.unsafe(statement).unprepared
+      const catalog = yield* catalogOf(tables, options)
+      yield* sql.unsafe(`SET LOCAL search_path TO ${path}`).unprepared
+      yield* sql.unsafe(`DROP SCHEMA "${scratch}" CASCADE`).unprepared
+      return catalog
+    }))
+  })
+
+/** What one catalog has that the other does not, as readable lines (empty when they enforce the same). */
+export const catalogDifferences = (actual: Catalog, fresh: Catalog): Array<string> => {
+  const out: Array<string> = []
+  for (const part of ["columns", "constraints", "indexes", "triggers"] as const) {
+    const a = new Set(actual[part])
+    const f = new Set(fresh[part])
+    for (const x of fresh[part]) if (!a.has(x)) out.push(`missing ${part.replace(/s$/, "")}: ${x}`)
+    for (const x of actual[part]) if (!f.has(x)) out.push(`unexpected ${part.replace(/s$/, "")}: ${x}`)
+  }
+  return out
+}
+
+/** How `tables` differ from a fresh install of `spec` (empty: they are exactly what Ontic would create). */
+export const freshInstallDifferences = (spec: SpecShape, options: { readonly version?: number; readonly ignoreVersionColumn?: boolean } = {}) =>
+  Effect.gen(function*() {
+    const n: Names = yield* Storage
+    const tables = schemaOf(spec, n).tables.map((t) => t.name)
+    const actual = yield* catalogOf(tables, options)
+    const fresh = yield* freshCatalogOf(spec, options)
+    return catalogDifferences(actual, fresh)
+  })

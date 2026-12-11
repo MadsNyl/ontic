@@ -252,7 +252,8 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
       Effect.gen(function*() {
         const seed = o.seeds[seedName]
         if (!seed) return yield* new EngineError({ message: `Unknown seed ${seedName}` })
-        yield* exec(`TRUNCATE ${Object.keys(o.entities).map(tableName).join(", ")}, ${n.outbox} CASCADE`)
+        // Exactly the spec's tables, without CASCADE: Postgres refuses when a table outside them references one.
+        yield* exec(`TRUNCATE ${[...Object.keys(o.entities).map(tableName), n.outbox].map((t) => `"${t}"`).join(", ")}`)
         const built = buildSeed(o, seed, newId)
         if (built.problems.length > 0) {
           return yield* new EngineError({ message: `Seed ${seedName} breaks the rules: ${built.problems.map((p) => p.message).join("; ")}` })

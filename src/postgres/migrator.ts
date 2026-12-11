@@ -22,7 +22,8 @@
  * plan before the transaction commits.
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
-import { columnName, ddl, type DbSchema, schemaOf, tableName } from "../sql/ddl.ts"
+import { columnName, ddl, type DbSchema, prelude, schemaOf, tableName } from "../sql/ddl.ts"
+import { freshInstallDifferences } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
 import type { AnyRow, Ontology } from "../define.ts"
@@ -808,9 +809,23 @@ export const startup = (o: Ontology, options: StartupOptions) =>
         case "refuse":
           return yield* new MigrationError({ message: `Refusing to start: ${verdict.reason}` })
         case "fresh": {
-          // Nothing is stored in any table any version had: leftover empty tables can go.
-          for (const t of (yield* inspect(o, options.history)).tables) yield* run(`DROP TABLE IF EXISTS ${t} CASCADE`)
-          for (const statement of ddl(o, n).statements) yield* run(statement)
+          // No stamp and no rows. Tables with the names of any version's entities are not Ontic's to drop
+          // or take over: only an exact fresh install of this version (left without its stamp) is kept.
+          const leftover = (yield* inspect(o, options.history)).tables
+          if (leftover.length) {
+            const wanted = schemaOf(o, n).tables.map((t) => t.name)
+            const differences = [
+              ...leftover.filter((t) => !wanted.includes(t)).map((t) => `table ${t} is not one of v${current.version}'s`),
+              ...wanted.filter((t) => !leftover.includes(t)).map((t) => `table ${t} is missing`),
+              ...(leftover.length === wanted.length ? yield* freshInstallDifferences(o) : [])
+            ]
+            if (differences.length) {
+              return yield* new MigrationError({
+                message: `Refusing to start: tables ${leftover.join(", ")} exist, the database has no version stamp, and they are not a fresh install of ${o.name} v${current.version} (${differences.slice(0, 5).join("; ")}). Ontic does not drop or take over tables it did not create: drop them yourself, or adopt them with an adapter`
+              })
+            }
+            for (const statement of prelude(n)) yield* run(statement)
+          } else for (const statement of ddl(o, n).statements) yield* run(statement)
           let store = emptyStore(o)
           let now = yield* Clock.currentTimeMillis
           if (options.seed !== undefined) {
