@@ -1,0 +1,91 @@
+{
+  "name": "ontic",
+  "version": "0.1.0",
+  "description": "An ontology-first DSL on Effect: one spec, from glossary to behaviour, that lints, model checks, runs on Postgres and migrates its own data.",
+  "license": "MIT",
+  "author": "Mads Nylund",
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "keywords": ["effect", "ontology", "dsl", "domain-model", "skos", "shacl", "model-checking", "postgres", "migrations"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MadsNyl/ontic.git"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "ontic": "./dist/cli/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./fingerprints": {
+      "types": "./dist/fingerprints.d.ts",
+      "default": "./dist/fingerprints.js"
+    },
+    "./sql": {
+      "types": "./dist/sql/index.d.ts",
+      "default": "./dist/sql/index.js"
+    },
+    "./migrations": {
+      "types": "./dist/migrations.d.ts",
+      "default": "./dist/migrations.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "default": "./dist/postgres/index.js"
+    },
+    "./postgres/unstable": {
+      "types": "./dist/postgres/unstable.d.ts",
+      "default": "./dist/postgres/unstable.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "default": "./dist/cli/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsc -p tsconfig.json",
+    "build": "rm -rf dist && effect-tsgo tsc -p tsconfig.build.json && chmod +x dist/cli/bin.js",
+    "test": "vitest run",
+    "test:postgres": "sh scripts/test-postgres.sh",
+    "ontic": "node dist/cli/bin.js",
+    "prepack": "pnpm build"
+  },
+  "peerDependencies": {
+    "@effect/sql-pg": "~4.2.1",
+    "@effect/sql-pglite": "~4.2.1",
+    "@electric-sql/pglite": "~0.5.17",
+    "effect": "~4.2.1"
+  },
+  "peerDependenciesMeta": {
+    "@effect/sql-pg": { "optional": true },
+    "@effect/sql-pglite": { "optional": true },
+    "@electric-sql/pglite": { "optional": true }
+  },
+  "dependencies": {
+    "acorn": "8.19.0"
+  },
+  "devDependencies": {
+    "@effect/sql-pg": "4.2.1",
+    "@effect/sql-pglite": "4.2.1",
+    "@effect/tsgo": "0.76.2",
+    "@effect/vitest": "4.2.1",
+    "@electric-sql/pglite": "0.5.17",
+    "@types/node": "26.6.11",
+    "effect": "4.2.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

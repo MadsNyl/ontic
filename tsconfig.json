@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "ontic": ["./src/index.ts"],
+      "ontic/fingerprints": ["./src/fingerprints.ts"],
+      "ontic/sql": ["./src/sql/index.ts"],
+      "ontic/migrations": ["./src/migrations.ts"],
+      "ontic/postgres": ["./src/postgres/index.ts"],
+      "ontic/postgres/unstable": ["./src/postgres/unstable.ts"],
+      "ontic/cli": ["./src/cli/index.ts"]
+    }
+  },
+  "include": ["src", "test", "examples", "vitest.config.ts"]
+}
