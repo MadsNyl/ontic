@@ -113,13 +113,18 @@ export const lock = Effect.flatMap(Storage, (n) => run(`SELECT pg_advisory_xact_
 const checkLockKey = (record: boolean) =>
   Effect.gen(function*() {
     const n = yield* Storage
+    // Engines with different keys do not exclude each other; the bootstrap lock (fixed by the prefix) serialises
+    // them here, and the key is claimed only if none is there, then read back: the first registration wins.
+    yield* run(`SELECT pg_advisory_xact_lock(${n.bootstrapLockKey})`)
+    if (record && (yield* existing([n.meta])).length) {
+      yield* run(`INSERT INTO ${n.meta} (key, value) VALUES ('lock_key', $1) ON CONFLICT (key) DO NOTHING`, [String(n.lockKey)])
+    }
     const stored = (yield* readMeta).get("lock_key")
     if (stored !== undefined && stored !== String(n.lockKey)) {
       return yield* new MigrationError({
         message: `The database's ${n.prefix} storage was created with lock key ${stored}; this is configured with lock key ${n.lockKey}. Two keys would not exclude each other: use the same storage lockKey everywhere`
       })
     }
-    if (stored === undefined && record) yield* setMeta("lock_key", String(n.lockKey))
   })
 
 /** An index on one of the spec's tables, as the catalog describes it. */

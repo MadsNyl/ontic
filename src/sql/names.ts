@@ -47,6 +47,12 @@ export interface Names {
   /** The name of a disposable copy of database `db` for a dry run. */
   readonly dryRunDatabase: (db: string, suffix: string) => string
   readonly lockKey: number
+  /**
+   * A lock fixed by the prefix alone, taken while a database's lock key is
+   * registered or checked: engines configured with different keys (which
+   * would not exclude each other) still serialise on it there.
+   */
+  readonly bootstrapLockKey: number
 }
 
 export const DEFAULT_PREFIX = "ontic"
@@ -80,7 +86,8 @@ export const names = (config: StorageConfig = {}): Names => {
     tempColumn: (n) => `__${prefix}_rename_${n}`,
     indexName: (rule) => `${prefix}_${rule}`,
     dryRunDatabase: (db, suffix) => `${db}_${prefix}_dry_${suffix}`,
-    lockKey
+    lockKey,
+    bootstrapLockKey: lockKeyOf(`bootstrap:${prefix}`)
   }
   cache.set(key, out)
   return out
