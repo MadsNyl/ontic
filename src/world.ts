@@ -192,7 +192,8 @@ export const worldFromRows = (
       for (const k of BOOKKEEPING_TIMES) {
         if (row[k] !== undefined && !time(row[k])) throw new Error(`worldFromRows: ${entity} ${id}'s ${k} ${String(raw[k])} is not a valid time (a Date or whole epoch milliseconds)`)
       }
-      if (def.states.length && typeof row["state"] !== "string") throw new Error(`worldFromRows: ${entity} ${id} has no state`)
+      if (row["state"] !== undefined && typeof row["state"] !== "string") throw new Error(`worldFromRows: ${entity} ${id}'s state ${String(raw["state"])} is not text`)
+      if (def.states.length && row["state"] === undefined) throw new Error(`worldFromRows: ${entity} ${id} has no state`)
       row["state"] ??= ""
       row["stateEnteredAt"] ??= row["createdAt"]
       if (table.has(id)) throw new Error(`worldFromRows: ${entity} ${id} is given twice`)

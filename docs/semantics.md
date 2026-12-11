@@ -58,6 +58,7 @@ The interpreter's own checks use the names below, exported as `BuiltInRule`
 | `action` | `<guard>.fails` | `fails(guard)` | a guard returned a refusal not declared in `fails` |
 | `action` | `crash` | `crash` | the effect, or a cascade, threw |
 | `shape` | `<Entity>.<field>` | `shape(entity, field)` | a row breaks layer 3 (`<Entity>.state` for its state) |
+| `shape` | `seq` | `seq` | the world's id counter (`Store.seq`) is not a whole number of at least 0 |
 | `constraint` | `<Entity>.appendOnly` | `appendOnly(entity)` | an append-only row was changed |
 | `constraint`, `invariant` | the rule's name | | a layer 4 or 5 rule is broken |
 

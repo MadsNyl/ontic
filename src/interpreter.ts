@@ -46,6 +46,8 @@ export const BuiltInRule = {
   fails: (guard: string) => `${guard}.fails`,
   /** layer `shape`: a row's field (or `state`) breaks layer 3: `<Entity>.<field>`. */
   shape: (entity: string, field: string) => `${entity}.${field}`,
+  /** layer `shape`: the world's id counter (`Store.seq`) is not a whole number of at least 0. */
+  seq: "seq",
   /** layer `constraint`: an append-only row was changed: `<Entity>.appendOnly`. */
   appendOnly: (entity: string) => `${entity}.appendOnly`,
   /** A timer fired but left the row due at the same moment: `<timer>.progress`. */
@@ -362,7 +364,7 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
   const next = draft.store()
   let scoped: { readonly skipped: ReadonlyArray<SkippedRule>; readonly partial: ReadonlyArray<SkippedRule> } | undefined
   if (!options.skipLedger) {
-    const ledger = checkLedger(o, viewOf(o, next), options.complete ? { complete: options.complete } : {})
+    const ledger = checkLedger(o, next, options.complete ? { complete: options.complete } : {})
     if (ledger.violations.length > 0) return { ok: false, violations: ledger.violations }
     if (options.complete) scoped = { skipped: ledger.skipped, partial: ledger.partial }
   }

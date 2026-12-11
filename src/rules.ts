@@ -259,6 +259,10 @@ export const checkLedger = (
 ): { readonly violations: ReadonlyArray<Violation>; readonly skipped: ReadonlyArray<SkippedRule>; readonly partial: ReadonlyArray<SkippedRule> } => {
   const view = "tables" in world ? viewOf(o, world) : world
   const scope: LedgerScope | undefined = options.complete ? { complete: new Set(options.complete), skipped: [], partial: [] } : undefined
-  const violations = [...checkShape(o, view, scope), ...checkConstraints(o, view, scope), ...checkInvariants(o, view, scope)]
+  // A store given directly: its id counter is what the next default id is made from.
+  const seq: Array<Violation> = "tables" in world && !(Number.isSafeInteger(world.seq) && world.seq >= 0)
+    ? [{ layer: "shape", rule: "seq", message: `The world's id counter ${String(world.seq)} is not a whole number of at least 0` }]
+    : []
+  const violations = [...seq, ...checkShape(o, view, scope), ...checkConstraints(o, view, scope), ...checkInvariants(o, view, scope)]
   return { violations, skipped: scope?.skipped ?? [], partial: scope?.partial ?? [] }
 }
