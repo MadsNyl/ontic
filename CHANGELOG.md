@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `describe(spec)` says more, additively: each action's guards in order with the refusal tags they may return (`checks`) and its `emits`; constraints with all their data (fields, key, paths, bounds, `whenStates`); invariants' and timers' `whenStates`, `uses` and `priority`; the spec's `version`, `parameters`, seeds and scenarios (steps as data).
+
 ## 0.1.0
 
 First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch `effect-native-dsl`, through its QA round 6).
