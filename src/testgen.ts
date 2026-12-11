@@ -3,8 +3,11 @@
  *
  * 1. Coverage model. The spec says what is worth testing, so coverage items
  *    are read off it: every action succeeding, every guard rejecting, every
- *    transition, every state reached, every timer firing each of its actions,
- *    every cascade, every role being refused.
+ *    transition (`move:`, an action's from-states to its `to`), every state
+ *    an effect may write (`write:`, the action's `writes`), every state
+ *    reached, every timer firing each of its actions, every cascade, every
+ *    role being refused. Replays count exactly these kinds of items, so
+ *    coverage never exceeds the universe.
  * 2. Candidate pool. Many random traces (mixing allowed and refused moves)
  *    from every seed, plus the hand-written scenarios.
  * 3. Selection. Greedy set cover picks the fewest traces that still cover
@@ -46,11 +49,30 @@ export const coverageUniverse = (o: Ontology): Set<string> => {
       for (const role of Object.keys(o.roles)) if (role !== "System" && !a.by.includes(role)) items.add(`role:${name}:${role}`)
       if (a.from) items.add(`state:${name}`)
     }
-    if (a.to) for (const from of a.from ?? []) if (from !== a.to) items.add(`move:${a.entity}:${from}>${a.to}`)
+    const def = o.entities[a.entity]
+    if (a.to && !a.creates) for (const from of a.from ?? def?.states ?? []) if (from !== a.to) items.add(`move:${a.entity}:${from}>${a.to}`)
+    for (const [entity, states] of Object.entries(a.writes ?? {})) for (const st of states) items.add(`write:${name}:${entity}>${st}`)
   }
   for (const [entity, def] of Object.entries(o.entities)) for (const s of def.states) items.add(`at:${entity}.${s}`)
   for (const [name, t] of Object.entries(o.timers)) for (const a of t.actions) items.add(`timer:${name}>${a}`)
   return items
+}
+
+/**
+ * Coverage of a set of counted items against the universe: how many of its
+ * items are covered, which are missing, and what was observed beyond it
+ * (`cascade:` items: which actions an effect runs is its code's decision, so
+ * they are not in the universe). The ratio is `covered / total`, never above 1.
+ */
+export const coverageReport = (o: Ontology, counted: Iterable<string>): { readonly covered: number; readonly total: number; readonly missing: ReadonlyArray<string>; readonly observed: ReadonlyArray<string> } => {
+  const universe = coverageUniverse(o)
+  const seen = new Set(counted)
+  return {
+    covered: [...universe].filter((i) => seen.has(i)).length,
+    total: universe.size,
+    missing: [...universe].filter((i) => !seen.has(i)).sort(),
+    observed: [...seen].filter((i) => !universe.has(i)).sort()
+  }
 }
 
 const covered = (
@@ -62,15 +84,23 @@ const covered = (
   timerChanges: ReadonlyArray<Change> = []
 ): Array<string> => {
   const out: Array<string> = []
+  // A state change is the action's own transition (its `to` on its entity) or a state its effect wrote.
+  const moved = (c: Change) => {
+    if (c.op !== "update" || c.before.state === c.after.state || !c.by) return
+    const a = o.actions[c.by]
+    if (!a) return
+    if (c.entity === a.entity && c.after.state === a.to) out.push(`move:${c.entity}:${c.before.state}>${c.after.state}`)
+    else if ((a.writes?.[c.entity] ?? []).includes(c.after.state)) out.push(`write:${c.by}:${c.entity}>${c.after.state}`)
+  }
   for (const f of fired) out.push(`timer:${f.timer}>${f.action}`, `ok:${f.action}`)
   for (const c of timerChanges) {
     if (c.by) out.push(`ok:${c.by}`)
-    if (c.op === "update" && c.before.state !== c.after.state) out.push(`move:${c.entity}:${c.before.state}>${c.after.state}`)
+    moved(c)
   }
   if (outcome?.ok) {
     out.push(...outcome.ran.map((a) => `ok:${a}`))
     for (const [parent, child] of outcome.calls) out.push(`cascade:${parent}>${child}`)
-    for (const c of outcome.changes) if (c.op === "update" && c.before.state !== c.after.state) out.push(`move:${c.entity}:${c.before.state}>${c.after.state}`)
+    for (const c of outcome.changes) moved(c)
   } else if (outcome && step.kind === "act") {
     for (const v of outcome.violations) {
       if (v.layer === "guard") out.push(`guard:${step.action}:${v.rule}`)
