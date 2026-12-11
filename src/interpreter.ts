@@ -15,6 +15,45 @@ import { Draft, defaultIds, viewOf, type Change, type Store } from "./world.ts"
 export const VIOLATION_LAYERS = ["action", "role", "state", "input", "guard", "shape", "constraint", "invariant", "migration"] as const
 export type ViolationLayer = (typeof VIOLATION_LAYERS)[number]
 
+/**
+ * The rule names of the interpreter's own checks (`Violation.rule`), by the
+ * check that makes them. Guards, constraints and invariants refuse under
+ * their own names. Matching on these instead of string literals keeps an
+ * application's error mapping in step with the interpreter.
+ */
+export const BuiltInRule = {
+  /** layer `action`: there is no action of that name. */
+  unknownAction: "exists",
+  /** layer `role`: an internal action, run by someone other than System. */
+  internal: "internal",
+  /** layer `role`: the actor's role is not in the action's `by`. */
+  by: "by",
+  /** layer `role`: the actor's identity row is missing, or not one of the role (`where`). */
+  identity: "identity",
+  /** layer `input`: no target given, or it does not exist. */
+  target: "target",
+  /** layer `action`: the effect, or a cascade, threw. */
+  crash: "crash",
+  /** layer `state`: the target is in a state the action does not start from: `<Entity>.<State>`. */
+  state: (entity: string, state: string) => `${entity}.${state}`,
+  /** layer `input`: an input field is missing or invalid: the field's name. */
+  input: (field: string) => field,
+  /** layer `action`: the effect moved a row to a state its action does not declare in `writes`. */
+  writes: (action: string) => `${action}.writes`,
+  /** layer `action`: the effect emitted to a service its action does not declare, or a payload the service's Schema does not accept. */
+  emits: (action: string) => `${action}.emits`,
+  /** layer `action`: a guard returned a refusal it does not declare in `fails`. */
+  fails: (guard: string) => `${guard}.fails`,
+  /** layer `shape`: a row's field (or `state`) breaks layer 3: `<Entity>.<field>`. */
+  shape: (entity: string, field: string) => `${entity}.${field}`,
+  /** layer `constraint`: an append-only row was changed: `<Entity>.appendOnly`. */
+  appendOnly: (entity: string) => `${entity}.appendOnly`,
+  /** A timer fired but left the row due at the same moment: `<timer>.progress`. */
+  timerProgress: (timer: string) => `${timer}.progress`,
+  /** A timer was still due after an advance's processing limit: `<timer>.limit`. */
+  timerLimit: (timer: string) => `${timer}.limit`
+} as const
+
 export interface Violation {
   readonly layer: ViolationLayer
   readonly rule: string
@@ -84,15 +123,15 @@ export const precheck = (
 ): { readonly action?: ActionDef; readonly target?: AnyRow; readonly violations: Array<Violation> } => {
   const violations: Array<Violation> = []
   const action = o.actions[req.action]
-  if (!action) return { violations: [{ layer: "action", rule: "exists", message: `There is no action called ${req.action}` }] }
+  if (!action) return { violations: [{ layer: "action", rule: BuiltInRule.unknownAction, message: `There is no action called ${req.action}` }] }
 
   if (!options.cascade) {
     if (action.internal && req.actor.role !== "System") {
-      violations.push({ layer: "role", rule: "internal", message: `${req.action} can only be run by the system` })
+      violations.push({ layer: "role", rule: BuiltInRule.internal, message: `${req.action} can only be run by the system` })
     } else if (!action.by.includes(req.actor.role) && req.actor.role !== "System") {
       violations.push({
         layer: "role",
-        rule: "by",
+        rule: BuiltInRule.by,
         message: `${req.actor.role} may not ${req.action}; allowed: ${action.by.join(", ")}`
       })
     }
@@ -100,9 +139,9 @@ export const precheck = (
     if (role?.identity && req.actor.role !== "System") {
       const who = view.get(role.identity, req.actor.id)
       if (!who) {
-        violations.push({ layer: "role", rule: "identity", message: `Acting as ${req.actor.role} needs a ${role.identity} id` })
+        violations.push({ layer: "role", rule: BuiltInRule.identity, message: `Acting as ${req.actor.role} needs a ${role.identity} id` })
       } else if (role.where && !role.where(who)) {
-        violations.push({ layer: "role", rule: "identity", message: `${role.identity} ${req.actor.id} is not a ${req.actor.role}` })
+        violations.push({ layer: "role", rule: BuiltInRule.identity, message: `${role.identity} ${req.actor.id} is not a ${req.actor.role}` })
       }
     }
   }
@@ -110,15 +149,15 @@ export const precheck = (
   let target: AnyRow | undefined
   if (!action.creates) {
     if (req.target === undefined) {
-      violations.push({ layer: "input", rule: "target", message: `${req.action} needs a ${action.entity} to act on` })
+      violations.push({ layer: "input", rule: BuiltInRule.target, message: `${req.action} needs a ${action.entity} to act on` })
     } else {
       target = view.get(action.entity, req.target) as AnyRow | undefined
       if (!target) {
-        violations.push({ layer: "input", rule: "target", message: `${action.entity} ${req.target} does not exist` })
+        violations.push({ layer: "input", rule: BuiltInRule.target, message: `${action.entity} ${req.target} does not exist` })
       } else if (action.from && !action.from.includes(target.state)) {
         violations.push({
           layer: "state",
-          rule: `${action.entity}.${target.state}`,
+          rule: BuiltInRule.state(action.entity, target.state),
           message: `${action.entity} ${target.id} is ${target.state}; ${req.action} needs ${action.from.join(" or ")}`,
           entity: action.entity,
           id: target.id
@@ -133,7 +172,7 @@ export const precheck = (
       const field = fieldInfo(f)
       const value = input[name]
       if (value === undefined) {
-        if (!field.optional) violations.push({ layer: "input", rule: name, message: `${name} is required` })
+        if (!field.optional) violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} is required` })
         continue
       }
       const typeOk =
@@ -141,29 +180,29 @@ export const precheck = (
         field.kind === "bool" ? typeof value === "boolean" :
         typeof value === "number" && Number.isInteger(value)
       if (!typeOk) {
-        violations.push({ layer: "input", rule: name, message: `${name} must be ${field.kind === "bool" ? "true or false" : field.kind === "text" || field.kind === "ref" || field.kind === "enum" ? "text" : "a whole number"}` })
+        violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} must be ${field.kind === "bool" ? "true or false" : field.kind === "text" || field.kind === "ref" || field.kind === "enum" ? "text" : "a whole number"}` })
         continue
       }
       if (field.kind === "time" && ((value as number) < MIN_TIME || (value as number) > MAX_INPUT_TIME)) {
-        violations.push({ layer: "input", rule: name, message: `${name} must be a date between 1970 and 9000` })
+        violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} must be a date between 1970 and 9000` })
         continue
       }
       if (field.kind === "ref" && field.target && !view.get(field.target, value as string)) {
-        violations.push({ layer: "input", rule: name, message: `${name}: ${field.target} ${String(value)} does not exist` })
+        violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name}: ${field.target} ${String(value)} does not exist` })
       }
       if (field.kind === "enum" && !field.values?.includes(value as string)) {
-        violations.push({ layer: "input", rule: name, message: `${name} must be one of ${field.values?.join(", ")}` })
+        violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} must be one of ${field.values?.join(", ")}` })
       }
       if ((field.kind === "int" || field.kind === "money") && typeof value === "number") {
         if (field.min !== undefined && value < field.min) {
-          violations.push({ layer: "input", rule: name, message: `${name} must be at least ${field.min}` })
+          violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} must be at least ${field.min}` })
         }
         if (field.max !== undefined && value > field.max) {
-          violations.push({ layer: "input", rule: name, message: `${name} must be at most ${field.max}` })
+          violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} must be at most ${field.max}` })
         }
       }
       // The field's Schema has the last word (the messages above say why in the spec's own terms).
-      if (violations.length === 0 && !isValid(f.schema)(value)) violations.push({ layer: "input", rule: name, message: `${name} is not a valid ${field.kind}` })
+      if (violations.length === 0 && !isValid(f.schema)(value)) violations.push({ layer: "input", rule: BuiltInRule.input(name), message: `${name} is not a valid ${field.kind}` })
     }
   }
 
@@ -183,7 +222,7 @@ export const precheck = (
         violations.push({ layer: "guard", rule: guard.name, message: result.message, ...where, tag: result._tag, data: refusalData(result) })
         // A refusal the guard does not declare would reach the API untyped: a hole in the spec, like an undeclared write.
         if (!(guard.fails ?? []).some((c) => c.identifier === result._tag)) {
-          violations.push({ layer: "action", rule: `${guard.name}.fails`, message: `${req.action}: guard ${guard.name} returned ${result._tag}, which it does not declare in fails`, ...where })
+          violations.push({ layer: "action", rule: BuiltInRule.fails(guard.name), message: `${req.action}: guard ${guard.name} returned ${result._tag}, which it does not declare in fails`, ...where })
         }
       } else {
         violations.push({ layer: "guard", rule: guard.name, message: result, ...where })
@@ -239,7 +278,7 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
           runOne({ action: name, actor: System, target: args.target, input: args.input, now: r.now }, true)
         } catch (e) {
           refusal ??= e instanceof Rejected ? e : new Rejected([
-            { layer: "action", rule: "crash", message: `${name} (cascade) failed: ${(e as Error).message}` }
+            { layer: "action", rule: BuiltInRule.crash, message: `${name} (cascade) failed: ${(e as Error).message}` }
           ])
           throw refusal
         }
@@ -247,21 +286,21 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
         if (entity === action.entity && id === before?.id && state === action.to) return
         if ((action.writes?.[entity] ?? []).includes(state)) return
         refusal ??= new Rejected([{
-          layer: "action", rule: `${r.action}.writes`,
+          layer: "action", rule: BuiltInRule.writes(r.action),
           message: `${r.action} moved ${entity} ${id} to ${state} without declaring it in writes`, entity, id
         }])
         throw refusal
       }, (service, payload) => {
         const schema = o.services?.[service]
         if (!(action.emits ?? []).includes(service) || !schema) {
-          refusal ??= new Rejected([{ layer: "action", rule: `${r.action}.emits`, message: `${r.action} emitted to ${service} without declaring it in emits` }])
+          refusal ??= new Rejected([{ layer: "action", rule: BuiltInRule.emits(r.action), message: `${r.action} emitted to ${service} without declaring it in emits` }])
           throw refusal
         }
         // Stored encoded, with this (the writer's) version's Schema: the outbox holds JSON, and the
         // delivery decodes it with the same version's Schema (transforming Schemas round-trip).
         const encoded = encoderOf(schema)(payload)
         if (encoded._tag === "Failure") {
-          refusal ??= new Rejected([{ layer: "action", rule: `${r.action}.emits`, message: `${r.action} emitted a message ${service} does not accept` }])
+          refusal ??= new Rejected([{ layer: "action", rule: BuiltInRule.emits(r.action), message: `${r.action} emitted a message ${service} does not accept` }])
           throw refusal
         }
         draft.outbox.push({ service, payload: encoded.value, by: r.action })
@@ -285,12 +324,12 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
   } catch (e) {
     if (refusal) return { ok: false, violations: refusal.violations }
     if (e instanceof Rejected) return { ok: false, violations: e.violations }
-    return { ok: false, violations: [{ layer: "action", rule: "crash", message: `${req.action} failed: ${(e as Error).message}` }] }
+    return { ok: false, violations: [{ layer: "action", rule: BuiltInRule.crash, message: `${req.action} failed: ${(e as Error).message}` }] }
   }
 
   for (const change of draft.changes) {
     if (change.op === "update" && o.entities[change.entity]?.appendOnly) {
-      return { ok: false, violations: [{ layer: "constraint", rule: `${change.entity}.appendOnly`, message: `${change.entity} rows are never changed; add a new entry instead`, entity: change.entity, id: change.id }] }
+      return { ok: false, violations: [{ layer: "constraint", rule: BuiltInRule.appendOnly(change.entity), message: `${change.entity} rows are never changed; add a new entry instead`, entity: change.entity, id: change.id }] }
     }
   }
   const next = draft.store()
@@ -436,7 +475,7 @@ export const advance = (
     if (!next) break
     const key = `${next.timer}:${next.id}:${next.at}`
     if (done.has(key)) {
-      stuck.push({ timer: next.timer, id: next.id, violations: [{ layer: "action", rule: `${next.timer}.progress`, message: `Timer ${next.timer} was due again on ${next.id} at the same deadline after already firing in this advance` }] })
+      stuck.push({ timer: next.timer, id: next.id, violations: [{ layer: "action", rule: BuiltInRule.timerProgress(next.timer), message: `Timer ${next.timer} was due again on ${next.id} at the same deadline after already firing in this advance` }] })
       skip.add(`${next.timer}:${next.id}`)
       continue
     }
@@ -450,7 +489,7 @@ export const advance = (
         // Progress check before anything is kept: the row must leave the trigger state or its deadline must move.
         const still = dueTimers(o, outcome.store, now).some((d) => d.timer === next.timer && d.id === next.id && d.at === next.at)
         if (still) {
-          tried.push({ layer: "action", rule: `${next.timer}.progress`, message: `Timer ${next.timer} ran ${action} on ${next.id} but the row is still due at the same moment; the action must leave the trigger state or move the deadline` })
+          tried.push({ layer: "action", rule: BuiltInRule.timerProgress(next.timer), message: `Timer ${next.timer} ran ${action} on ${next.id} but the row is still due at the same moment; the action must leave the trigger state or move the deadline` })
           continue
         }
         current = outcome.store
@@ -471,7 +510,7 @@ export const advance = (
   }
   // Never leave due work silently: anything still due after the processing limit is reported (Codex R3-M).
   for (const d of dueTimers(o, current, now)) {
-    if (!skip.has(`${d.timer}:${d.id}`)) stuck.push({ timer: d.timer, id: d.id, violations: [{ layer: "action", rule: `${d.timer}.limit`, message: `Timer ${d.timer} was still due on ${d.id} after the processing limit` }] })
+    if (!skip.has(`${d.timer}:${d.id}`)) stuck.push({ timer: d.timer, id: d.id, violations: [{ layer: "action", rule: BuiltInRule.timerLimit(d.timer), message: `Timer ${d.timer} was still due on ${d.id} after the processing limit` }] })
   }
   return { store: current, report: { fired, stuck }, changes, outbox }
 }

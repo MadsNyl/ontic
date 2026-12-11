@@ -36,6 +36,35 @@ emits to in `emits`. Breaking either is refused as a spec hole.
 With Postgres (`ontic/postgres`), the generated DDL enforces the layer 3 and 4
 rules SQL can express a third time, independently, at commit.
 
+## Rule names
+
+Every violation says which check refused (`layer`) and under which name
+(`rule`). Guards, constraints and invariants refuse under their own names.
+The interpreter's own checks use the names below, exported as `BuiltInRule`
+(match on `BuiltInRule.by` rather than `"by"`):
+
+| `layer` | `rule` | `BuiltInRule` | Means |
+|---|---|---|---|
+| `action` | `exists` | `unknownAction` | there is no action of that name |
+| `role` | `internal` | `internal` | an internal action, run by someone other than System |
+| `role` | `by` | `by` | the actor's role is not in the action's `by` |
+| `role` | `identity` | `identity` | the actor's identity row is missing, or not of the role |
+| `input` | `target` | `target` | no target given, or it does not exist |
+| `input` | `<field>` | `input(field)` | an input field is missing or invalid |
+| `state` | `<Entity>.<State>` | `state(entity, state)` | the target is in a state the action does not start from |
+| `guard` | `<guard>` | | a guard refused (with `tag` and `data` when it returned a typed refusal) |
+| `action` | `<action>.writes` | `writes(action)` | the effect moved a row to a state not declared in `writes` |
+| `action` | `<action>.emits` | `emits(action)` | the effect emitted to an undeclared service, or a payload its Schema refuses |
+| `action` | `<guard>.fails` | `fails(guard)` | a guard returned a refusal not declared in `fails` |
+| `action` | `crash` | `crash` | the effect, or a cascade, threw |
+| `shape` | `<Entity>.<field>` | `shape(entity, field)` | a row breaks layer 3 (`<Entity>.state` for its state) |
+| `constraint` | `<Entity>.appendOnly` | `appendOnly(entity)` | an append-only row was changed |
+| `constraint`, `invariant` | the rule's name | | a layer 4 or 5 rule is broken |
+
+Timer reports use `<timer>.progress` (`timerProgress`) and `<timer>.limit`
+(`timerLimit`); migrations report unresolved backfills as
+`backfill:<Entity>.<field>`.
+
 ## Errors as Effect values
 
 `Interpreter.execute` (see [Effect integration](effect.md)) classifies a
