@@ -13,7 +13,7 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 - Test generation, selection and mutation analysis.
 - Exports: SKOS/OWL (Turtle), SHACL, glossary Markdown, Mermaid state diagrams, RDF instance data; `describe` as JSON.
 - Spec snapshots, the order-independent content hash, the snapshot file format as a Schema; code fingerprints of rules and timers.
-- Postgres DDL (CHECK, foreign keys, partial UNIQUE, EXCLUDE USING gist, append-only triggers); a Drizzle table source generator.
+- Postgres DDL (CHECK, foreign keys, unique and no-overlap rules as exclusion constraints deferred to commit, append-only triggers, every identifier quoted, generated names checked by `sqlFindings`); a Drizzle table source generator.
 - The outbox: `emit` encodes with the writer's service Schema; delivery decodes with the Schema of the version that wrote each message.
 
 **Experimental** (`ontic/migrations`, `ontic/postgres`, the `ontic` CLI)
@@ -32,7 +32,37 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 - The legacy `schema_hash` stamp is no longer recognised by the core (use an `UnstampedAdapter`); `legacySchemaHash` left the snapshot type (files that carry it still load).
 - Migration APIs moved out of the root export to `ontic/migrations`.
 - Term labels take any language tag; UI surfaces are free-form strings; the lint no longer warns about actions without a UI label.
-- Backfills of one step all read one fixed pre-backfill view; historical views hold only rows that existed at their step (mutable rows by the recorded step clock).
+- Backfills of one step all read one fixed pre-backfill view; historical views hold only rows that existed at their step (mutable rows by the row sequence recorded at the step).
 - Fingerprints tell toolchains apart by the test runner too (the library itself is compiled).
 - Text fields refuse U+0000, which Postgres `text` cannot store (the interpreter accepted what the engine could not write).
 - An adapter's `forget` keys are deleted also when adopted data is migrated; `ontic migrate` on an up-to-date database exits 0.
+
+**Pre-publish review** (fixed before release; each with a test on PGlite and Postgres 16)
+
+- A duplicate or invalid id from `newId` is refused instead of replacing a row; the stored id sequence never falls below the ids in the database.
+- Startup no longer drops pre-existing tables (with CASCADE) in an unstamped database: it refuses them unless they are exactly a fresh install, which it keeps. `reset` truncates exactly the spec's tables, without CASCADE.
+- `ontic` validates every argument before it opens a database; `migrate --db` wins over the URL variable; the disposable dry run refuses an open PGlite directory and quotes, bounds and reports its Postgres copy.
+- Wall-clock reads fire nothing; `nextDeadline` reads the stored schedule; the scheduler reports stuck work and backs off; idle calls write nothing.
+- Rows created in one transaction are accepted in any write order (deferred unique and no-overlap rules); stuck timers are reported and do not block actions.
+- Storage prefixes isolate applications: prefixed index names, a 53-bit default lock key, the lock key recorded and checked.
+- Adoption checks the schema against a fresh install before stamping; `forget` cannot name Ontic's keys and runs only on adoption.
+- The dry run plans once and applies that plan.
+- Creation order is persisted (`created_seq`), so rows reload in the order they were created whatever their ids, and historical views use it.
+- `ontic/postgres` exports a supported list; a missing driver fails with `DriverMissing`.
+
+**Breaking changes for users of the preview tarball**
+
+Databases made with the preview are brought to the new form at startup (or by `ontic migrate`), under the lock, in one transaction: unique indexes become deferred exclusion constraints named `<prefix>_<rule>`, no-overlap constraints are renamed and deferred, every entity table gets a `created_seq` column (existing rows keep NULL and load first) and the sequence `<prefix>_row_seq`, and the meta table records `lock_key`. Do not run preview and 0.1.0 engines on one database at the same time: the default lock key changed.
+
+- `ontic/postgres` no longer exports internals: `setMeta`, `lock`, `writeRows`, `metaDdl`, `timersDdl`, `outboxDdl`, `outboxColumns`, `readMeta`, `inspect`, `decide`, `validatePath`, `readSchedule`, `saveSchedule`, `writeOutbox`, `snapshotProblems`, `rowWrites`, `historyFindings`, `describeError` and their types (`Inspection`, `Verdict`). Use `installWorld` (new) to install a world as an older version held it; `writeWorld` and `loadWorld` remain.
+- `pgliteLayer` and `postgresLayer` have `DriverMissing` in their error type.
+- `EngineShape.snapshot` returns `{ store, now, due }` and, under the wall clock, no longer fires due timers in memory (nor do `explain` and `available`). `nextDeadline` returns the earliest stored deadline, possibly in the past, instead of `now` while something is overdue.
+- `scheduler(engine, options)` fails with `EngineError` for a virtual-clock engine or an invalid `maxWait` (its type is `Effect<never, EngineError>`), and takes `onTick`.
+- `reset` under the wall clock keeps the clock's high-water mark; it refuses when a table outside the spec references one of its tables.
+- A fresh startup refuses tables of the spec's names that are not an exact fresh install, where it used to drop them.
+- `ddl`, `migrationSql` and startup refuse a spec whose SQL names collide or exceed 63 bytes (`sqlFindings` lists why); generated SQL quotes every identifier.
+- `newId` must return a non-empty string no row of the entity has; otherwise the action is refused.
+- The default lock key of a prefix changed (now the whole 53-bit hash); an engine configured with another key than the one a database recorded is refused.
+- Adoption is refused when the adopted tables do not match a fresh install of the identified version; an adapter whose `forget` names `spec_version`, `spec_hash`, `now`, `seq`, `seed`, `lock_key` or `migration:*` is refused.
+- `ontic/migrations`' `upcastWorld` takes an `existed` predicate instead of `appliedAt`.
+- The CLI refuses unknown flags, missing or malformed values, extra arguments and invalid combinations (it used to ignore them); `runCli` no longer accepts `--config` (the `ontic` binary does).
