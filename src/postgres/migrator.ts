@@ -745,6 +745,9 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
       yield* writeOutbox(plan.report.outbox, plan.to)
       yield* setMeta("spec_version", String(plan.to))
       yield* setMeta("spec_hash", snapshot(target).hash)
+      // Adopted data is stamped now: the adapter's own keys go, as on the path that adopts without migrating.
+      const n = yield* Storage
+      for (const key of options.adopt?.forget ?? []) yield* run(`DELETE FROM ${n.meta} WHERE key = $1`, [key])
       yield* setMeta("seq", String(final.seq))
       yield* setMeta("now", String(plan.now))
       yield* saveSchedule(target, final)
