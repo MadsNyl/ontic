@@ -118,7 +118,7 @@ describe("argument errors are reported before any database is opened", () => {
     ["a valued flag followed by another flag", ["migrate", "--db", "--dry-run"], /--db needs a value/],
     ["an unexpected positional", ["migrate", "--db", "DIR", "now"], /unexpected argument "now" for `ontic migrate`/],
     ["a flag given twice", ["migrate", "--db", "DIR", "--db", "DIR"], /--db is given twice/],
-    ["a flag of a command that takes none", ["lint", "--strict"], /unknown flag --strict for `ontic lint` \(it takes no flags\)/],
+    ["a flag of a command that takes none", ["scenarios", "--strict"], /unknown flag --strict for `ontic scenarios` \(it takes no flags\)/],
     ["a flag of another command", ["walk", "--depth", "3"], /unknown flag --depth for `ontic walk`.*valid: .*--walks <n>/],
     ["a non-numeric count", ["explore", "--depth", "deep"], /--depth needs a whole number, not "deep"/],
     ["a non-numeric fraction", ["walk", "--ticks", "often"], /--ticks needs a number from 0 to 1, not "often"/],

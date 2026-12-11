@@ -36,8 +36,23 @@ export interface OnticConfig {
   readonly clock?: "virtual" | "wall"
   /** Ids for rows a migration's repairs and timers create, as the application's engine makes them. */
   readonly newId?: (entity: string, seq: number) => string
-  /** Defaults for `ontic explore` and `ontic walk`. */
-  readonly explore?: { readonly seed?: string; readonly depth?: number }
+  /**
+   * Require a recorded snapshot of the current version (and its fingerprints)
+   * in `ontic lint` even when no migrations are configured and none is
+   * recorded yet. Default: required only once the spec is versioned.
+   */
+  readonly requireSnapshots?: boolean
+  /** Defaults for `ontic explore` and `ontic walk` (flags override them). */
+  readonly explore?: {
+    readonly seed?: string
+    /** Breadth-first depth (default 4). */
+    readonly depth?: number
+    /** Distinct states the search may visit before it stops (default 200,000). */
+    readonly maxStates?: number
+    /** Random walks (default 200) and their length (default 40). */
+    readonly walks?: number
+    readonly length?: number
+  }
 }
 
 export const defineConfig = (config: OnticConfig): OnticConfig => config

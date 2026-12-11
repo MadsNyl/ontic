@@ -45,13 +45,16 @@ interface Command {
 }
 
 const EXPLORE: Command = {
-  flags: { "--seed": text("<seed>"), "--depth": count, "--max": count, "--actions": text("<a,b,...>"), "--samples": count, "--rng": { kind: "integer", value: "<n>" } },
-  check: (has) => (has("--rng") && !has("--samples") ? ["--rng needs --samples (it seeds the sampled inputs)"] : [])
+  flags: { "--seed": text("<seed>"), "--depth": count, "--max-states": count, "--max": count, "--actions": text("<a,b,...>"), "--samples": count, "--rng": { kind: "integer", value: "<n>" }, "--strict": SWITCH },
+  check: (has) => [
+    ...(has("--rng") && !has("--samples") ? ["--rng needs --samples (it seeds the sampled inputs)"] : []),
+    ...(has("--max") && has("--max-states") ? ["--max and --max-states are the same limit: give one"] : [])
+  ]
 }
 
 /** Every command and the arguments it takes. */
 export const COMMANDS: Readonly<Record<string, Command>> = {
-  lint: { flags: {} },
+  lint: { flags: { "--strict": SWITCH } },
   scenarios: { flags: {} },
   explore: EXPLORE,
   walk: { flags: { "--seed": text("<seed>"), "--walks": count, "--length": count, "--rng": { kind: "integer", value: "<n>" }, "--ticks": { kind: "fraction", value: "<0..1>" }, "--samples": count } },
@@ -169,6 +172,12 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     // Migrations: the snapshot of this version is up to date, and every migration covers its diff.
     const h = history()
     const current = snapshot(spec)
+    // Snapshots are asked for once the spec is versioned: migrations configured, a snapshot recorded,
+    // or asked for (--strict, requireSnapshots). A spec not yet stored anywhere needs none.
+    const versioned = has("strict") || config.requireSnapshots === true || h.migrations.length > 0 || h.snapshots.length > 0
+    if (!versioned) {
+      console.log(`migrations: none configured and no snapshot recorded: snapshot checks skipped (run \`ontic snapshot\` once the spec is stored, or lint --strict to require it)`)
+    } else {
     const committed = h.snapshots.find((s) => s.version === current.version)
     if (!committed) {
       failed = true
@@ -213,6 +222,7 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     }
     console.log(`migrations: ${h.migrations.length} declared, ${migrationErrors} errors`)
     if (migrationErrors) failed = true
+    }
   }
 
   if (command === "scenarios" || command === "all") {
@@ -240,8 +250,13 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     const t = performance.now()
     const inputs = has("samples") ? { inputs: { samples: flag("samples", 2), rng: flag("rng", 7) } } : {}
     const report = command === "walk"
-      ? randomWalks(spec, seed, { walks: flag("walks", 200), length: flag("length", 40), seed: flag("rng", 7), tickBias: flag("ticks", 0.15), ...inputs })
-      : explore(spec, seed, { depth: flag("depth", config.explore?.depth ?? 4), maxStates: flag("max", 200_000), ...(has("actions") ? { actions: arg("actions", "").split(",") } : {}), ...inputs })
+      ? randomWalks(spec, seed, { walks: flag("walks", config.explore?.walks ?? 200), length: flag("length", config.explore?.length ?? 40), seed: flag("rng", 7), tickBias: flag("ticks", 0.15), ...inputs })
+      : explore(spec, seed, {
+        depth: flag("depth", config.explore?.depth ?? 4),
+        maxStates: flag("max-states", flag("max", config.explore?.maxStates ?? 200_000)),
+        ...(has("actions") ? { actions: arg("actions", "").split(",") } : {}),
+        ...inputs
+      })
     console.log(`${report.mode} seed=${seed} depth=${report.depth}: ${report.states} states, ${report.transitions} transitions, ${report.attempted} attempts in ${Math.round(performance.now() - t)} ms${report.truncated ? " (truncated)" : ""}`)
     for (const ce of report.counterexamples) {
       failed = true
