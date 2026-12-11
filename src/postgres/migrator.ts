@@ -436,6 +436,33 @@ const ensureRowOrder = (spec: SpecSnapshot) =>
     }
   })
 
+/** Meta keys Ontic owns: an adapter may not forget them. */
+const RESERVED = new Set(["spec_version", "spec_hash", "now", "seq", "seed", "lock_key"])
+
+const refuseReservedForget = (adopt: UnstampedAdapter | undefined) => {
+  const reserved = (adopt?.forget ?? []).filter((k) => RESERVED.has(k) || k.startsWith("migration:"))
+  return reserved.length
+    ? Effect.fail(new MigrationError({ message: `The adopt adapter would forget ${reserved.join(", ")}: these meta keys are reserved for Ontic's own records; forget only the application's keys` }))
+    : Effect.void
+}
+
+/**
+ * Unstamped data is adopted as version `spec` only when its tables enforce
+ * what a fresh install of that version would: columns, rules, append-only
+ * triggers, defaults (compared through the catalog). Append-only tables may
+ * lack spec_version (data written before rows were stamped); a migration
+ * adds it. Otherwise nothing is stamped.
+ */
+const verifyAdoption = (spec: SpecSnapshot) =>
+  Effect.gen(function*() {
+    const differences = yield* freshInstallDifferences(spec, { version: spec.version, ignoreVersionColumn: true })
+    if (differences.length) {
+      return yield* new MigrationError({
+        message: `Refusing to adopt the unstamped data as v${spec.version}: its tables do not enforce what a fresh install of v${spec.version} does (${differences.slice(0, 6).join("; ")}${differences.length > 6 ? `; and ${differences.length - 6} more` : ""}). Bring the schema to v${spec.version}'s, then adopt it`
+      })
+    }
+  })
+
 /** Bring storage made by earlier previews to the current form: index-backed rules, the row sequence. */
 const upgradeStorage = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
@@ -650,6 +677,8 @@ export interface MigrationPlan {
   readonly scheduleKnown: boolean
   /** Planned under the engine's lock, so no action ran in between. */
   readonly locked: boolean
+  /** The data had no version stamp and an adapter identified its version (it is stamped when applied). */
+  readonly adopted: boolean
   /** New rows the data step inserts (from repairs and timers), by entity. */
   readonly inserted: Readonly<Record<string, number>>
 }
@@ -678,6 +707,7 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
       yield* lock
       yield* checkLockKey(false)
       const current = snapshot(target)
+      yield* refuseReservedForget(options.adopt)
       const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
       if (verdict.kind === "refuse") return yield* new MigrationError({ message: `Refusing to migrate: ${verdict.reason}` })
       if (verdict.kind === "fresh") return yield* new MigrationError({ message: "The database is empty: nothing to migrate" })
@@ -760,7 +790,8 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
         inserted,
         now,
         scheduleKnown: schedule !== undefined,
-        locked: true
+        locked: true,
+        adopted: verdict.adopted
       } satisfies MigrationPlan
     }))
   }).pipe(Effect.mapError(fail))
@@ -846,6 +877,7 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
       yield* checkLockKey(true)
       const plan = yield* planMigration(target, history, options)
       yield* upgradeStorage(plan.steps[0]!.from)
+      if (plan.adopted) yield* verifyAdoption(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {
         return yield* new MigrationError({
           message: `Migration v${plan.from}→v${plan.to} refused: the migrated data breaks ${plan.report.problems.length} rule(s) of v${plan.to}: ${plan.report.problems.slice(0, 5).map((p) => p.message).join("; ")}`,
@@ -870,7 +902,7 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
       yield* setMeta("spec_hash", snapshot(target).hash)
       // Adopted data is stamped now: the adapter's own keys go, as on the path that adopts without migrating.
       const n = yield* Storage
-      for (const key of options.adopt?.forget ?? []) yield* run(`DELETE FROM ${n.meta} WHERE key = $1`, [key])
+      if (plan.adopted) for (const key of options.adopt?.forget ?? []) yield* run(`DELETE FROM ${n.meta} WHERE key = $1`, [key])
       yield* setMeta("seq", String(final.seq))
       yield* setMeta("now", String(plan.now))
       yield* saveSchedule(target, final)
@@ -924,6 +956,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
       const current = snapshot(o)
       const unsound = sqlFindings(o, n)
       if (unsound.length) return yield* new MigrationError({ message: `Refusing to start: the ${o.name} v${current.version} schema cannot be generated: ${unsound.join("; ")}` })
+      yield* refuseReservedForget(options.adopt)
       const verdict = decide(yield* inspect(o, options.history), options.history, current, options.adopt)
       switch (verdict.kind) {
         case "refuse":
@@ -964,6 +997,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
         }
         case "current": {
           yield* upgradeStorage(current)
+          if (verdict.adopted) yield* verifyAdoption(current)
           const { store } = yield* loadWorld(current, options.history)
           const view = viewOf(o, store)
           const problems = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]
