@@ -5,9 +5,9 @@
  */
 import type { ActionDef, Actor, AnyRow, Ontology, World, WorldView } from "./define.ts"
 import { System } from "./define.ts"
-import { type Exit, Schema } from "effect"
+import { type Exit, Option, Schema } from "effect"
 import { fieldInfo, MAX_INPUT_TIME, MIN_TIME, withDefaults } from "./fields.ts"
-import { isRefusal, refusalData } from "./refusals.ts"
+import { isRefusal, type RefusalClass, refusalData } from "./refusals.ts"
 import { checkLedger, type SkippedRule } from "./rules.ts"
 import { Draft, defaultIds, viewOf, type Change, type Store } from "./world.ts"
 
@@ -230,7 +230,12 @@ export const precheck = (
       if (result === true) continue
       const where = { entity: action.entity, ...(target ? { id: target.id } : {}) }
       if (isRefusal(result)) {
-        violations.push({ layer: "guard", rule: guard.name, message: result.message, ...where, tag: result._tag, data: refusalData(result) })
+        // The data in its Schema's encoded form (plain JSON), as the class it was declared with encodes it:
+        // `Refused.as` decodes it back, and it travels over an API as it is.
+        const declared = (guard.fails ?? []).find((c) => c.identifier === result._tag)
+        const encoded = declared ? refusalEncoder(declared)(result) : Option.none()
+        const data = Option.isSome(encoded) ? withoutTag(encoded.value) : refusalData(result)
+        violations.push({ layer: "guard", rule: guard.name, message: result.message, ...where, tag: result._tag, data })
         // A refusal the guard does not declare would reach the API untyped: a hole in the spec, like an undeclared write.
         if (!(guard.fails ?? []).some((c) => c.identifier === result._tag)) {
           violations.push({ layer: "action", rule: BuiltInRule.fails(guard.name), message: `${req.action}: guard ${guard.name} returned ${result._tag}, which it does not declare in fails`, ...where })
@@ -241,6 +246,17 @@ export const precheck = (
     }
   }
   return { action, ...(target ? { target } : {}), violations }
+}
+
+const refusalEncoders = new WeakMap<object, (u: unknown) => Option.Option<unknown>>()
+const refusalEncoder = (cls: RefusalClass<any, any>) => {
+  let encode = refusalEncoders.get(cls)
+  if (!encode) refusalEncoders.set(cls, encode = Schema.encodeUnknownOption(cls as unknown as Schema.Codec<unknown, unknown>))
+  return encode
+}
+const withoutTag = (u: unknown): Record<string, unknown> => {
+  const { _tag: _ignored, ...rest } = u as Record<string, unknown>
+  return rest
 }
 
 const encoders = new WeakMap<Schema.Top, (u: unknown) => Exit.Exit<unknown, unknown>>()
