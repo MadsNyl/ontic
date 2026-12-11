@@ -109,6 +109,7 @@ export class Draft {
     const id: unknown = this.newId(entity, this.seq + 1)
     // An id is a non-empty string no row of the entity has: a repeated id would replace that row.
     if (typeof id !== "string" || id === "") throw new Error(`newId gave ${entity} the id ${JSON.stringify(id)}; ids are non-empty strings`)
+    if (id.includes("\u0000")) throw new Error(`newId gave ${entity} an id holding U+0000, which Postgres text cannot store`)
     if (table.has(id)) throw new Error(`${entity} id ${id} is already taken: newId returned an id that exists`)
     this.seq += 1
     // Rows are frozen: effects must change the world through update(), so every change is logged and rolled back with the draft.
@@ -174,6 +175,7 @@ export const worldFromRows = (
       }
       const id = row["id"]
       if (typeof id !== "string" || id === "") throw new Error(`worldFromRows: a ${entity} row has no id`)
+      if (id.includes("\u0000")) throw new Error(`worldFromRows: ${entity} id ${JSON.stringify(id)} holds U+0000, which Postgres text cannot store`)
       if (typeof row["createdAt"] !== "number") throw new Error(`worldFromRows: ${entity} ${id} has no createdAt (a Date or epoch ms)`)
       if (def.states.length && typeof row["state"] !== "string") throw new Error(`worldFromRows: ${entity} ${id} has no state`)
       row["state"] ??= ""

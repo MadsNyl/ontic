@@ -41,6 +41,7 @@ export const Id = {
    */
   make: <E extends string>(entity: E, id: string): Id<E> => {
     if (typeof id !== "string" || id === "") throw new Error(`Id.make(${JSON.stringify(entity)}, …): an id is a non-empty string`)
+    if (id.includes("\u0000")) throw new Error(`Id.make(${JSON.stringify(entity)}, …): an id cannot hold U+0000`)
     return id as Id<E>
   }
 }

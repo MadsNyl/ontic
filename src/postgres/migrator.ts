@@ -464,9 +464,15 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
     // The sequence default ids are made from: never below an id already stored (data adopted or written
     // without one has no `seq`, and the next default id must not repeat one).
     let highest = 0
-    for (const rows of tables.values()) for (const id of rows.keys()) highest = Math.max(highest, Number(/(\d+)$/.exec(id)?.[1] ?? 0))
+    for (const rows of tables.values()) {
+      for (const id of rows.keys()) {
+        // An id whose numeric suffix is not a safe integer cannot be one the default generator made: only it is ignored.
+        const suffix = Number(/(\d+)$/.exec(id)?.[1] ?? 0)
+        if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix)
+      }
+    }
     const stored = Number(meta.get("seq") ?? 0)
-    let store: Store = { tables, seq: Math.max(Number.isSafeInteger(stored) ? stored : 0, Number.isSafeInteger(highest) ? highest : 0) }
+    let store: Store = { tables, seq: Math.max(Number.isSafeInteger(stored) && stored > 0 ? stored : 0, highest) }
     if (older.length) {
       for (const { entity, id, version } of older) {
         if (!migrationPath(history.migrations, version, spec.version)) return yield* new MigrationError({ message: `${entity} ${id} was written under v${version} and there is no migration path to v${spec.version}` })
