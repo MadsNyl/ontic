@@ -88,7 +88,9 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
     for (const [from, to] of tableRenames) before.push(`ALTER TABLE ${ident(tableName(from))} RENAME TO ${ident(tableName(to))};`, renamePrimaryKey(tableName(to), `${tableName(to)}_pkey`))
   }
   const newEntities = new Set(target.tables.map((t) => t.entity))
-  for (const t of renamed.tables) if (!newEntities.has(t.entity)) after.push(`DROP TABLE IF EXISTS ${ident(t.name)} CASCADE;`)
+  // Without CASCADE: what depends on the table must already be gone (its own rules are dropped above);
+  // anything else (an application's view or foreign key) makes Postgres refuse, and the migrator checks first.
+  for (const t of renamed.tables) if (!newEntities.has(t.entity)) after.push(`DROP TABLE IF EXISTS ${ident(t.name)};`)
 
   for (const table of target.tables) {
     const was = renamedTables.get(table.entity)

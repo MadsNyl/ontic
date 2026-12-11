@@ -887,11 +887,56 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
     }))
   }).pipe(Effect.mapError(fail))
 
+/**
+ * Objects Ontic does not own that depend on a table a migration drops (views,
+ * rules, foreign keys from other tables), named as they are now. A dropped
+ * entity's table is looked up under the name it has before the migration.
+ */
+const externalDependents = (plan: MigrationPlan) =>
+  Effect.gen(function*() {
+    const n = yield* Storage
+    const out: Array<string> = []
+    for (let k = 0; k < plan.steps.length; k++) {
+      const step = plan.steps[k]!
+      const kept = new Set(step.to.entities.map((e) => e.name))
+      const owned = new Set(schemaOf(step.from, n).constraints.map((c) => `${c.table}.${c.name}`))
+      for (const e of step.from.entities) {
+        if (kept.has(step.migration.renameEntities?.[e.name] ?? e.name)) continue
+        // Its name before the whole migration: earlier steps' entity renames undone.
+        let before = e.name
+        for (let j = k - 1; j >= 0; j--) before = Object.entries(plan.steps[j]!.migration.renameEntities ?? {}).find(([, to]) => to === before)?.[0] ?? before
+        const table = tableName(before)
+        const found = yield* run<{ kind: string; name: string; on: string }>(
+          `SELECT 'view' AS kind, v.relname AS name, '' AS on FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid JOIN pg_class v ON v.oid = r.ev_class
+             JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace s ON s.oid = t.relnamespace
+             WHERE d.classid = 'pg_rewrite'::regclass AND s.nspname = current_schema() AND t.relname = $1 AND v.oid <> t.oid
+           UNION
+           SELECT 'foreign key' AS kind, k.conname AS name, c.relname AS on FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class t ON t.oid = k.confrelid
+             JOIN pg_namespace s ON s.oid = t.relnamespace
+             WHERE k.contype = 'f' AND s.nspname = current_schema() AND t.relname = $1 AND k.conrelid <> k.confrelid`,
+          [table]
+        )
+        for (const d of found) {
+          if (d.kind === "foreign key" && owned.has(`${d.on}.${d.name}`)) continue
+          out.push(`${d.kind} ${d.name}${d.on ? ` on ${d.on}` : ""} (depends on ${table})`)
+        }
+      }
+    }
+    return [...new Set(out)]
+  })
+
 /** Apply a plan made in this transaction, under the lock (the apply, and the dry run that rolls it back). */
 const applyPlanned = (target: Ontology, history: SpecHistory, options: MigrationOptions, plan: MigrationPlan) =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     return yield* sql.withTransaction(Effect.gen(function*() {
+      // Before anything changes: a table the migration drops must have no dependents Ontic does not own.
+      const dependents = yield* externalDependents(plan)
+      if (dependents.length) {
+        return yield* new MigrationError({
+          message: `Migration v${plan.from}→v${plan.to} drops tables that objects Ontic does not own depend on: ${dependents.join("; ")}. Ontic never drops what it does not own: drop or change those objects first`
+        })
+      }
       yield* upgradeStorage(plan.steps[0]!.from)
       if (plan.adopted) yield* verifyAdoption(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {

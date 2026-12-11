@@ -78,9 +78,14 @@ export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly ver
     } satisfies Catalog
   })
 
+/** Carries a catalog out of a savepoint that is rolled back on purpose. */
+class Measured extends Schema.TaggedError<Measured>()("Measured", { catalog: Schema.Unknown }) {}
+
 /**
  * The catalog of a fresh install of `spec`, made in a scratch schema inside
- * the caller's transaction (savepoint) and dropped again.
+ * a savepoint of the caller's transaction, which is then rolled back: the
+ * schema, everything in it and the changed search path are gone without a
+ * DROP (nothing outside the savepoint can come to depend on them).
  */
 export const freshCatalogOf = (spec: SpecShape, options: { readonly ignoreVersionColumn?: boolean } = {}) =>
   Effect.gen(function*() {
@@ -88,18 +93,17 @@ export const freshCatalogOf = (spec: SpecShape, options: { readonly ignoreVersio
     const n: Names = yield* Storage
     const scratch = `${n.prefix}_catalog_${crypto.randomUUID().slice(0, 8)}`
     const tables = schemaOf(spec, n).tables.map((t) => t.name)
-    return yield* sql.withTransaction(Effect.gen(function*() {
+    const measured = yield* Effect.flip(sql.withTransaction(Effect.gen(function*() {
       const path = (yield* sql.unsafe<{ p: string }>(`SELECT current_setting('search_path') AS p`).unprepared)[0]!.p
       yield* sql.unsafe(`CREATE SCHEMA "${scratch}"`).unprepared.pipe(
-        Effect.mapError((e) => (permissionDenied(e) ? new CatalogPermission({ message: `Comparing the tables with a fresh install of ${shapeName(spec)} needs permission to create a scratch schema in this database (it is created and dropped inside the transaction), and ${describe(e)}. GRANT CREATE ON DATABASE to this role, or run this step as a role that has it` }) : e))
+        Effect.mapError((e) => (permissionDenied(e) ? new CatalogPermission({ message: `Comparing the tables with a fresh install of ${shapeName(spec)} needs permission to create a scratch schema in this database (it is created inside the transaction and rolled back), and ${describe(e)}. GRANT CREATE ON DATABASE to this role, or run this step as a role that has it` }) : e))
       )
       yield* sql.unsafe(`SET LOCAL search_path TO "${scratch}", ${path}`).unprepared
       for (const statement of ddl(spec, n).statements) yield* sql.unsafe(statement).unprepared
-      const catalog = yield* catalogOf(tables, options)
-      yield* sql.unsafe(`SET LOCAL search_path TO ${path}`).unprepared
-      yield* sql.unsafe(`DROP SCHEMA "${scratch}" CASCADE`).unprepared
-      return catalog
-    }))
+      return yield* new Measured({ catalog: yield* catalogOf(tables, options) })
+    })))
+    if (measured instanceof Measured) return measured.catalog as Catalog
+    return yield* Effect.fail(measured)
   })
 
 /** The role may not create the scratch schema a fresh-install comparison needs (CREATE on the database). */
