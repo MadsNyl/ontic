@@ -173,7 +173,8 @@ export const toGlossaryMarkdown = (o: Ontology): string => {
  * `to`, and a same-state edge for an action that keeps its target's state (an
  * edit). Edges labelled "(may write)" are states an effect may write
  * (`writes`): which rows it moves, and from which state, is the effect's
- * decision, so they are possible destinations, not certain transitions.
+ * decision, so they are possible destinations, not certain transitions. One
+ * is left out only where the action's own plain edge already draws it.
  */
 export const toMermaid = (o: Ontology): string => {
   const out: Array<string> = [`# ${o.name} state machines`, ``, `Generated from layer 6. Edges are actions (⏱ internal: timers and cascades); "(may write)" marks a state an effect may write.`, ``]
@@ -184,14 +185,13 @@ export const toMermaid = (o: Ontology): string => {
     out.push(`## ${entity}`, ``, "```mermaid", "stateDiagram-v2", `  [*] --> ${def.initial}`)
     for (const [name, a] of Object.entries(o.actions)) {
       const label = `${a.internal ? "⏱ " : ""}${name}`
-      if (a.entity === entity && !a.creates) {
-        const froms = a.from ?? (a.to ? def.states.filter((s) => s !== a.to && !(def.final ?? []).includes(s)) : def.states)
-        for (const from of froms) edges.add(`  ${from} --> ${a.to ?? from}: ${label}`)
-      }
+      const moves = a.entity === entity && !a.creates ? a.from ?? (a.to ? def.states.filter((s) => s !== a.to && !(def.final ?? []).includes(s)) : def.states) : []
+      for (const from of moves) edges.add(`  ${from} --> ${a.to ?? from}: ${label}`)
       for (const st of a.writes?.[entity] ?? []) {
-        // The effect may write any row of the entity, not only its target: from every open state (and the target's).
+        // The effect may write any row of the entity, not only its target: from every open state (and the target's),
+        // except where the plain edge of the action's own move already says it.
         const froms = a.entity === entity && !a.creates ? [...new Set([...open, ...(a.from ?? [])])] : open
-        for (const from of froms) if (from !== st && (a.entity !== entity || a.to !== st)) edges.add(`  ${from} --> ${st}: ${label} (may write)`)
+        for (const from of froms) if (from !== st && !(a.to === st && moves.includes(from))) edges.add(`  ${from} --> ${st}: ${label} (may write)`)
       }
     }
     out.push(...edges)
