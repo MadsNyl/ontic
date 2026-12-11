@@ -141,3 +141,48 @@ export const fingerprint = (store: Store, now: number): string => {
   }
   return parts.join("|")
 }
+
+const BOOKKEEPING_TIMES = ["createdAt", "stateEnteredAt"]
+
+/**
+ * A world from an application's own rows, by entity name: for checking the
+ * spec's rules over an existing database (see the adoption guide). Each row
+ * needs `id`, `createdAt` and, for entities with states, `state`
+ * (`stateEnteredAt` defaults to `createdAt`); times may be Dates or epoch
+ * ms; null and undefined fields are absent. Every entity of the spec gets a
+ * table (empty when not given). The id counter is the largest of `seq` and
+ * every numeric id suffix, so default ids made in this world never repeat
+ * one. Refuses unknown entities, duplicate ids and rows without what a row needs.
+ */
+export const worldFromRows = (
+  o: Ontology,
+  rows: Readonly<Record<string, ReadonlyArray<Readonly<Record<string, unknown>>>>>,
+  options: { readonly seq?: number } = {}
+): Store => {
+  const tables = new Map<string, Map<string, AnyRow>>(Object.keys(o.entities).map((e) => [e, new Map()]))
+  let seq = options.seq ?? 0
+  for (const [entity, list] of Object.entries(rows)) {
+    const def = o.entities[entity]
+    if (!def) throw new Error(`worldFromRows: ${entity} is not an entity of ${o.name}`)
+    const times = new Set([...BOOKKEEPING_TIMES, ...Object.entries(def.fields).filter(([, f]) => fieldInfo(f).kind === "time").map(([n]) => n)])
+    const table = tables.get(entity)!
+    for (const raw of list) {
+      const row: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(raw)) {
+        if (v === null || v === undefined) continue
+        row[k] = times.has(k) && v instanceof Date ? v.getTime() : v
+      }
+      const id = row["id"]
+      if (typeof id !== "string" || id === "") throw new Error(`worldFromRows: a ${entity} row has no id`)
+      if (typeof row["createdAt"] !== "number") throw new Error(`worldFromRows: ${entity} ${id} has no createdAt (a Date or epoch ms)`)
+      if (def.states.length && typeof row["state"] !== "string") throw new Error(`worldFromRows: ${entity} ${id} has no state`)
+      row["state"] ??= ""
+      row["stateEnteredAt"] ??= row["createdAt"]
+      if (table.has(id)) throw new Error(`worldFromRows: ${entity} ${id} is given twice`)
+      table.set(id, Object.freeze(row) as AnyRow)
+      const suffix = Number(/(\d+)$/.exec(id)?.[1] ?? 0)
+      if (Number.isSafeInteger(suffix)) seq = Math.max(seq, suffix)
+    }
+  }
+  return { tables, seq }
+}

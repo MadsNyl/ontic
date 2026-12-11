@@ -8,7 +8,7 @@ import { System } from "./define.ts"
 import { type Exit, Schema } from "effect"
 import { fieldInfo, MAX_INPUT_TIME, MIN_TIME, withDefaults } from "./fields.ts"
 import { isRefusal, refusalData } from "./refusals.ts"
-import { checkConstraints, checkInvariants, checkShape } from "./rules.ts"
+import { checkLedger, type SkippedRule } from "./rules.ts"
 import { Draft, defaultIds, viewOf, type Change, type Store } from "./world.ts"
 
 /** Which check refused: the action's own precheck (action, role, state, input, guard) or the ledger (shape, constraint, invariant), or a migration. */
@@ -97,6 +97,8 @@ export type Outcome =
     readonly calls: ReadonlyArray<readonly [string, string]>
     /** Service messages to deliver once this outcome is committed. */
     readonly outbox: ReadonlyArray<OutboxMessage>
+    /** With `complete`: the rules the ledger could not decide on the partly loaded world, and why. */
+    readonly skipped?: ReadonlyArray<SkippedRule>
   }
   | { readonly ok: false; readonly violations: ReadonlyArray<Violation> }
 
@@ -112,6 +114,13 @@ export interface InterpreterOptions {
   readonly newId?: (entity: string, seq: number) => string
   /** Skip layer 4/5 checks. Only the model checker's "what if" mode uses this. */
   readonly skipLedger?: boolean
+  /**
+   * The entities whose every row is in the store, for a world built from part
+   * of an application's data (`worldFromRows`): the ledger then checks only
+   * what such a world can decide, and the outcome lists what it skipped. See
+   * `checkLedger`. Without it the store is the whole world.
+   */
+  readonly complete?: ReadonlyArray<string>
 }
 
 /** Checks that do not need the effect to run: used by execute, explain and available. */
@@ -333,12 +342,13 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
     }
   }
   const next = draft.store()
+  let skipped: ReadonlyArray<SkippedRule> | undefined
   if (!options.skipLedger) {
-    const view = viewOf(o, next)
-    const violations = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]
-    if (violations.length > 0) return { ok: false, violations }
+    const ledger = checkLedger(o, viewOf(o, next), options.complete ? { complete: options.complete } : {})
+    if (ledger.violations.length > 0) return { ok: false, violations: ledger.violations }
+    if (options.complete) skipped = ledger.skipped
   }
-  return { ok: true, store: next, changes: draft.changes, subject: subject?.id, ran, calls, outbox: draft.outbox }
+  return { ok: true, store: next, changes: draft.changes, subject: subject?.id, ran, calls, outbox: draft.outbox, ...(skipped ? { skipped } : {}) }
 }
 
 const worldFor = (

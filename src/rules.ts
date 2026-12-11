@@ -5,6 +5,7 @@
 import type { AnyRow, EntityDef, Ontology, WorldView } from "./define.ts"
 import { type FieldInfo, fieldInfo, MAX_TIME, MIN_TIME } from "./fields.ts"
 import type { Violation } from "./interpreter.ts"
+import { viewOf } from "./world.ts"
 
 /** Each entity's fields as read off their Schemas, once per entity declaration. */
 const plans = new WeakMap<EntityDef, ReadonlyArray<readonly [string, FieldInfo]>>()
@@ -14,7 +15,27 @@ export const fieldsOf = (def: EntityDef): ReadonlyArray<readonly [string, FieldI
   return plan
 }
 
-export const checkShape = (o: Ontology, view: WorldView): Array<Violation> => {
+/** A rule the ledger did not check on a partly loaded world, and why. */
+export interface SkippedRule {
+  readonly rule: string
+  readonly reason: string
+}
+
+/**
+ * What the ledger may decide on a partly loaded world: `complete` names the
+ * entities whose every row is in it. Rules that need all rows of another
+ * entity are skipped and listed in `skipped`.
+ */
+export interface LedgerScope {
+  readonly complete: ReadonlySet<string>
+  readonly skipped: Array<SkippedRule>
+}
+
+const skip = (scope: LedgerScope, rule: string, entity: string) => {
+  if (!scope.skipped.some((s) => s.rule === rule)) scope.skipped.push({ rule, reason: `${entity} is not completely loaded` })
+}
+
+export const checkShape = (o: Ontology, view: WorldView, scope?: LedgerScope): Array<Violation> => {
   const out: Array<Violation> = []
   for (const [entity, def] of Object.entries(o.entities)) {
     const fields = fieldsOf(def)
@@ -28,7 +49,8 @@ export const checkShape = (o: Ontology, view: WorldView): Array<Violation> => {
           if (!field.optional) out.push({ layer: "shape", rule: `${entity}.${name}`, message: `${entity} ${row.id} has no ${name}`, entity, id: row.id })
           continue
         }
-        if (field.kind === "ref" && field.target && !view.get(field.target, value as string)) {
+        if (field.kind === "ref" && field.target && scope && !scope.complete.has(field.target)) skip(scope, `${entity}.${name}`, field.target)
+        else if (field.kind === "ref" && field.target && !view.get(field.target, value as string)) {
           out.push({ layer: "shape", rule: `${entity}.${name}`, message: `${entity} ${row.id}: ${name} points to missing ${field.target} ${String(value)}`, entity, id: row.id })
         }
         if (field.kind === "enum" && !field.values?.includes(value as string)) {
@@ -65,9 +87,14 @@ export const checkShape = (o: Ontology, view: WorldView): Array<Violation> => {
 
 const inStates = (row: AnyRow, states: ReadonlyArray<string> | undefined) => !states || states.includes(row.state)
 
-export const checkConstraints = (o: Ontology, view: WorldView): Array<Violation> => {
+export const checkConstraints = (o: Ontology, view: WorldView, scope?: LedgerScope): Array<Violation> => {
   const out: Array<Violation> = []
   for (const c of o.constraints) {
+    // Unique and no-overlap compare rows with each other: they need every row of the entity.
+    if (scope && (c.kind === "unique" || c.kind === "noOverlap") && !scope.complete.has(c.entity)) {
+      skip(scope, c.name, c.entity)
+      continue
+    }
     const rows = (view.all(c.entity) as ReadonlyArray<AnyRow>).filter((r) => c.kind === "ordered" || inStates(r, c.whenStates))
     switch (c.kind) {
       case "unique": {
@@ -125,9 +152,14 @@ export const checkConstraints = (o: Ontology, view: WorldView): Array<Violation>
   return out
 }
 
-export const checkInvariants = (o: Ontology, view: WorldView): Array<Violation> => {
+export const checkInvariants = (o: Ontology, view: WorldView, scope?: LedgerScope): Array<Violation> => {
   const out: Array<Violation> = []
   for (const inv of o.invariants) {
+    // Only over an entity whose every row is loaded; what else the rule reads must be loaded too.
+    if (scope && !scope.complete.has(inv.over)) {
+      skip(scope, inv.name, inv.over)
+      continue
+    }
     for (const row of view.all(inv.over) as ReadonlyArray<AnyRow>) {
       if (!inStates(row, inv.whenStates)) continue
       let result: true | string
@@ -140,4 +172,25 @@ export const checkInvariants = (o: Ontology, view: WorldView): Array<Violation> 
     }
   }
   return out
+}
+
+/**
+ * The ledger (layers 3–5) on a world, with typed results. With `complete`
+ * (the entities whose every row is in the world, for a world built from part
+ * of an application's data), it checks only what that world can decide:
+ * references only into complete entities, unique and no-overlap rules only
+ * over complete entities, invariants only over complete entities (an
+ * invariant that reads other entities must have their rows loaded too), and
+ * every row's own fields, ordered and disjoint rules. Whatever it could not
+ * check is in `skipped`, with the reason.
+ */
+export const checkLedger = (
+  o: Ontology,
+  world: WorldView | { readonly tables: ReadonlyMap<string, ReadonlyMap<string, AnyRow>>; readonly seq: number },
+  options: { readonly complete?: ReadonlyArray<string> } = {}
+): { readonly violations: ReadonlyArray<Violation>; readonly skipped: ReadonlyArray<SkippedRule> } => {
+  const view = "tables" in world ? viewOf(o, world) : world
+  const scope: LedgerScope | undefined = options.complete ? { complete: new Set(options.complete), skipped: [] } : undefined
+  const violations = [...checkShape(o, view, scope), ...checkConstraints(o, view, scope), ...checkInvariants(o, view, scope)]
+  return { violations, skipped: scope?.skipped ?? [] }
 }
