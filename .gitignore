@@ -7,3 +7,5 @@ coverage/
 data/
 .env
 test/readme/
+# Studio fixtures: generated locally by studio/scripts/fixtures.ts, never committed
+studio/fixtures/*.json
