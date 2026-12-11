@@ -107,7 +107,8 @@ exercises; the lint warns about constraints and invariants no scenario covers.
 | `explore(spec, seed, { depth })`, `randomWalks(...)` | bounded model checker and seeded walks; counterexamples are shortest traces |
 | `execute`, `advance`, `explain`, `available` | the pure interpreter |
 | `Interpreter.execute`, `Interpreter.advance`, `Interpreter.deliver` | the same as Effects |
-| `guidedPool`, `select`, `mutants`, `mutationMatrix` | test generation, selection and mutation analysis from a coverage model |
+| `worldFromRows`, `checkLedger` | a world from an application's own rows, and the rules a partly loaded world can decide ([adopting](adopting.md)) |
+| `guidedPool`, `select`, `mutants`, `mutationMatrix`, `coverageReport` | test generation, selection and mutation analysis from a coverage model |
 | `toTurtle`, `toShacl`, `toGlossaryMarkdown`, `toMermaid`, `worldToTurtle` | SKOS/OWL, SHACL, a glossary for people and coding agents, state diagrams, RDF instance data |
 | `describe(spec)` | the spec as JSON for UIs and agents |
 | `snapshot(spec)`, `specHash(spec)` | the database-relevant parts as data, and their hash |
