@@ -1,0 +1,372 @@
+{
+  "name": "Library",
+  "version": 2,
+  "hash": "14c45233a02449",
+  "entities": [
+    {
+      "name": "Member",
+      "fields": [
+        {
+          "name": "name",
+          "kind": "text",
+          "optional": false
+        },
+        {
+          "name": "email",
+          "kind": "text",
+          "optional": false
+        },
+        {
+          "name": "tier",
+          "kind": "enum",
+          "optional": false,
+          "values": [
+            "Standard",
+            "Plus"
+          ],
+          "default": "Standard"
+        }
+      ],
+      "states": [
+        "Active",
+        "Suspended"
+      ],
+      "initial": "Active",
+      "final": [],
+      "appendOnly": false
+    },
+    {
+      "name": "Book",
+      "fields": [
+        {
+          "name": "title",
+          "kind": "text",
+          "optional": false
+        },
+        {
+          "name": "author",
+          "kind": "text",
+          "optional": false
+        }
+      ],
+      "states": [],
+      "final": [],
+      "appendOnly": false
+    },
+    {
+      "name": "Copy",
+      "fields": [
+        {
+          "name": "book",
+          "kind": "ref",
+          "optional": false,
+          "target": "Book"
+        },
+        {
+          "name": "barcode",
+          "kind": "text",
+          "optional": false
+        },
+        {
+          "name": "kind",
+          "kind": "enum",
+          "optional": false,
+          "values": [
+            "Print",
+            "Audio"
+          ]
+        },
+        {
+          "name": "borrower",
+          "kind": "ref",
+          "optional": true,
+          "target": "Member"
+        }
+      ],
+      "states": [
+        "Available",
+        "OnLoan",
+        "Reserved",
+        "Withdrawn"
+      ],
+      "initial": "Available",
+      "final": [
+        "Withdrawn"
+      ],
+      "appendOnly": false
+    },
+    {
+      "name": "Loan",
+      "fields": [
+        {
+          "name": "copy",
+          "kind": "ref",
+          "optional": false,
+          "target": "Copy"
+        },
+        {
+          "name": "member",
+          "kind": "ref",
+          "optional": false,
+          "target": "Member"
+        },
+        {
+          "name": "start",
+          "kind": "time",
+          "optional": false
+        },
+        {
+          "name": "dueAt",
+          "kind": "time",
+          "optional": false
+        },
+        {
+          "name": "returnedAt",
+          "kind": "time",
+          "optional": true
+        }
+      ],
+      "states": [
+        "Open",
+        "Overdue",
+        "Returned"
+      ],
+      "initial": "Open",
+      "final": [
+        "Returned"
+      ],
+      "appendOnly": false
+    },
+    {
+      "name": "Hold",
+      "fields": [
+        {
+          "name": "copy",
+          "kind": "ref",
+          "optional": false,
+          "target": "Copy"
+        },
+        {
+          "name": "member",
+          "kind": "ref",
+          "optional": false,
+          "target": "Member"
+        },
+        {
+          "name": "readyAt",
+          "kind": "time",
+          "optional": true
+        }
+      ],
+      "states": [
+        "Waiting",
+        "Ready",
+        "Collected",
+        "Lapsed",
+        "Cancelled"
+      ],
+      "initial": "Waiting",
+      "final": [
+        "Collected",
+        "Lapsed",
+        "Cancelled"
+      ],
+      "appendOnly": false
+    },
+    {
+      "name": "Fine",
+      "fields": [
+        {
+          "name": "member",
+          "kind": "ref",
+          "optional": false,
+          "target": "Member"
+        },
+        {
+          "name": "loan",
+          "kind": "ref",
+          "optional": false,
+          "target": "Loan"
+        },
+        {
+          "name": "amount",
+          "kind": "money",
+          "optional": false,
+          "min": 1
+        },
+        {
+          "name": "reason",
+          "kind": "enum",
+          "optional": false,
+          "values": [
+            "Overdue",
+            "Damage"
+          ]
+        }
+      ],
+      "states": [],
+      "final": [],
+      "appendOnly": true
+    }
+  ],
+  "constraints": [
+    {
+      "kind": "unique",
+      "name": "barcodeIsUnique",
+      "entity": "Copy",
+      "fields": [
+        "barcode"
+      ],
+      "message": "Another copy has this barcode"
+    },
+    {
+      "kind": "unique",
+      "name": "oneOpenLoanPerCopy",
+      "entity": "Loan",
+      "fields": [
+        "copy"
+      ],
+      "whenStates": [
+        "Open",
+        "Overdue"
+      ],
+      "message": "The copy is already on loan"
+    },
+    {
+      "kind": "unique",
+      "name": "oneHoldPerMemberAndCopy",
+      "entity": "Hold",
+      "fields": [
+        "copy",
+        "member"
+      ],
+      "whenStates": [
+        "Waiting",
+        "Ready"
+      ],
+      "message": "The member already holds this copy"
+    },
+    {
+      "kind": "ordered",
+      "name": "loanStartsBeforeDue",
+      "entity": "Loan",
+      "before": "start",
+      "after": "dueAt",
+      "message": "A loan must start before it is due"
+    },
+    {
+      "kind": "noOverlap",
+      "name": "loansOfACopyDoNotOverlap",
+      "entity": "Loan",
+      "key": [
+        "copy"
+      ],
+      "start": "start",
+      "end": "dueAt",
+      "whenStates": [
+        "Open",
+        "Overdue"
+      ],
+      "message": "Two running loans of one copy overlap"
+    },
+    {
+      "kind": "disjoint",
+      "name": "noHoldOnOwnLoan",
+      "entity": "Hold",
+      "left": [
+        "member"
+      ],
+      "right": [
+        "copy",
+        "borrower"
+      ],
+      "whenStates": [
+        "Waiting",
+        "Ready"
+      ],
+      "message": "A member cannot hold a copy they have borrowed"
+    }
+  ],
+  "invariants": [
+    {
+      "name": "lentCopyHasOneRunningLoan",
+      "over": "Copy",
+      "whenStates": [
+        "OnLoan"
+      ],
+      "description": "A copy on loan has exactly one running loan, to its borrower."
+    },
+    {
+      "name": "borrowerOnlyWhileLent",
+      "over": "Copy",
+      "description": "A copy names a borrower exactly while it is on loan."
+    },
+    {
+      "name": "loanLimit",
+      "over": "Member",
+      "description": "A member has at most maxLoans running loans (maxLoansPlus on the Plus tier).",
+      "revision": 2,
+      "uses": [
+        "maxLoans",
+        "maxLoansPlus"
+      ]
+    },
+    {
+      "name": "readyHoldReservesItsCopy",
+      "over": "Hold",
+      "whenStates": [
+        "Ready"
+      ],
+      "description": "A ready hold's copy waits at the desk."
+    },
+    {
+      "name": "reservedCopyHasOneReadyHold",
+      "over": "Copy",
+      "whenStates": [
+        "Reserved"
+      ],
+      "description": "A reserved copy has exactly one ready hold."
+    },
+    {
+      "name": "suspendedMembersHoldNothing",
+      "over": "Member",
+      "whenStates": [
+        "Suspended"
+      ],
+      "description": "A suspended member has no waiting or ready holds."
+    }
+  ],
+  "timers": [
+    {
+      "name": "loanDue",
+      "entity": "Loan",
+      "state": "Open",
+      "description": "A loan not returned by its due date goes overdue.",
+      "actions": [
+        "markOverdue"
+      ],
+      "priority": 0,
+      "revision": 2
+    },
+    {
+      "name": "holdLapses",
+      "entity": "Hold",
+      "state": "Ready",
+      "description": "A ready hold lapses after holdDays.",
+      "actions": [
+        "expireHold"
+      ],
+      "priority": 0,
+      "uses": [
+        "holdDays"
+      ]
+    }
+  ],
+  "parameters": {
+    "loanDays": 14,
+    "holdDays": 3,
+    "maxLoans": 3,
+    "maxLoansPlus": 6,
+    "overdueFine": 200
+  }
+}

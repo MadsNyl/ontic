@@ -22,9 +22,9 @@ export const seeds: Record<string, Seed> = {
     now: T0,
     build: (world) => {
       const w = world as World<R>
-      const ann = w.create("Member", { name: "Ann", email: "ann@example.com" })
-      const ben = w.create("Member", { name: "Ben", email: "ben@example.com" })
-      const cy = w.create("Member", { name: "Cy", email: "cy@example.com" })
+      const ann = w.create("Member", { name: "Ann", email: "ann@example.com", tier: "Standard" })
+      const ben = w.create("Member", { name: "Ben", email: "ben@example.com", tier: "Standard" })
+      const cy = w.create("Member", { name: "Cy", email: "cy@example.com", tier: "Plus" })
       return { ann: ann.id, ben: ben.id, cy: cy.id, ...collection(w) }
     }
   },
@@ -33,8 +33,8 @@ export const seeds: Record<string, Seed> = {
     now: T0,
     build: (world) => {
       const w = world as World<R>
-      const ann = w.create("Member", { name: "Ann", email: "ann@example.com" })
-      const ben = w.create("Member", { name: "Ben", email: "ben@example.com" })
+      const ann = w.create("Member", { name: "Ann", email: "ann@example.com", tier: "Standard" })
+      const ben = w.create("Member", { name: "Ben", email: "ben@example.com", tier: "Standard" })
       const book = w.create("Book", { title: "Dune", author: "Frank Herbert" })
       const copy = w.create("Copy", { book: book.id, barcode: "D-1", kind: "Print" })
       return { ann: ann.id, ben: ben.id, copy: copy.id }
@@ -80,6 +80,19 @@ export const scenarios: ReadonlyArray<Scenario> = [
     covers: ["loanLimit", "addCopy", "barcodeIsUnique"]
   },
   {
+    name: "Plus members borrow more",
+    description: "Cy, on the Plus tier, takes a fourth loan.",
+    seed: "small",
+    steps: [
+      { action: "checkOut", as: Librarian, input: { copy: "@c1", member: "@cy" } },
+      { action: "checkOut", as: Librarian, input: { copy: "@c2", member: "@cy" } },
+      { action: "checkOut", as: Librarian, input: { copy: "@c3", member: "@cy" } },
+      { action: "addCopy", as: Librarian, input: { book: "@emma", barcode: "E-2", kind: "Audio" }, save: "c4" },
+      { action: "checkOut", as: Librarian, input: { copy: "@c4", member: "@cy" } }
+    ],
+    covers: ["loanLimit"]
+  },
+  {
     name: "A hold is readied on return and collected",
     description: "Ben queues for Ann's copy, is told it is ready, and collects it.",
     seed: "small",
@@ -105,7 +118,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
       { action: "tick", after: days(4) }
     ],
     then: [
-      { name: "Ben's hold expired", holds: (w, ids) => w.must("Hold", ids["benHold"]!).state === "Expired" },
+      { name: "Ben's hold lapsed", holds: (w, ids) => w.must("Hold", ids["benHold"]!).state === "Lapsed" },
       { name: "Cy's hold is ready", holds: (w, ids) => w.must("Hold", ids["cyHold"]!).state === "Ready" }
     ],
     covers: ["expireHold", "holdLapses"]

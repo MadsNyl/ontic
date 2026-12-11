@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "toolchain": "0bc92e74a3de96",
   "invariants": {
     "lentCopyHasOneRunningLoan": {
@@ -13,9 +13,9 @@
       "code": "02ce55a4a440ab"
     },
     "loanLimit": {
-      "revision": 1,
-      "description": "A member has at most maxLoans running loans.",
-      "code": "06f8821ec2d7af"
+      "revision": 2,
+      "description": "A member has at most maxLoans running loans (maxLoansPlus on the Plus tier).",
+      "code": "031572b0a5bb50"
     },
     "readyHoldReservesItsCopy": {
       "revision": 1,
@@ -35,14 +35,14 @@
   },
   "timers": {
     "loanDue": {
-      "revision": 1,
+      "revision": 2,
       "description": "A loan not returned by its due date goes overdue.",
-      "code": "1e88d6b4315ec8"
+      "code": "0059bba5233cd2"
     },
     "holdLapses": {
       "revision": 1,
       "description": "A ready hold lapses after holdDays.",
-      "code": "0975c62f1ffa7d"
+      "code": "0b538940fcba3f"
     }
   }
 }

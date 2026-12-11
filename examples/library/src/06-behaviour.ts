@@ -4,7 +4,7 @@
  */
 import { builders, days, f, type RoleDef, type World } from "ontic"
 import type { Entities, R } from "./03-relations.ts"
-import { running } from "./05-invariants.ts"
+import { limitOf, running } from "./05-invariants.ts"
 import { parameters } from "./06-policy.ts"
 import { CopyNotAvailable, CopyOnShelf, LoanLimitReached, MemberSuspended, NotForOthers, OwnLoan } from "./06-refusals.ts"
 
@@ -23,7 +23,10 @@ const memberActive = guard<unknown, { readonly member: string }>(
 )
 const underLimit = guard<unknown, { readonly member: string }>(
   "underLimit",
-  ({ world, input }) => world.where("Loan", (l) => l.member === input.member && running(l)).length < parameters.maxLoans || new LoanLimitReached({ member: input.member as never, limit: parameters.maxLoans }),
+  ({ world, input }) => {
+    const limit = limitOf(world.must("Member", input.member))
+    return world.where("Loan", (l) => l.member === input.member && running(l)).length < limit || new LoanLimitReached({ member: input.member as never, limit })
+  },
   { usesInput: true, fails: [LoanLimitReached] }
 )
 const forSelf = guard<unknown, { readonly member: string }>(
@@ -35,7 +38,7 @@ const forSelf = guard<unknown, { readonly member: string }>(
 /** Lend a copy: a loan from now until the due date, and the copy goes out. */
 const lend = (world: World<R>, copy: string, member: string, now: number) => {
   world.update("Copy", copy, { state: "OnLoan", borrower: member })
-  return world.create("Loan", { copy, member, start: now, due: now + days(parameters.loanDays) })
+  return world.create("Loan", { copy, member, start: now, dueAt: now + days(parameters.loanDays) })
 }
 
 /** A copy that comes back (or whose hold ends) goes to the next waiting hold, else to the shelf. */
@@ -84,7 +87,7 @@ export const actions = {
   markOverdue: action({
     entity: "Loan", from: ["Open"], to: "Overdue", by: [], internal: true, description: "Mark a loan overdue and fine the member.",
     effect: ({ world, target }) => {
-      world.create("Fine", { member: target.member, loan: target.id, amount: parameters.overdueFine })
+      world.create("Fine", { member: target.member, loan: target.id, amount: parameters.overdueFine, reason: "Overdue" })
       world.emit("Notice", { member: target.member, text: "Your loan is overdue" })
     },
     emits: ["Notice"]
@@ -119,7 +122,10 @@ export const actions = {
     entity: "Hold", from: ["Ready"], to: "Collected", by: ["Librarian"], description: "Lend a reserved copy to the member it waits for.",
     guards: [
       guard<R["Hold"]>("holderActive", ({ world, target }) => world.must("Member", target.member).state === "Active" || new MemberSuspended({ member: target.member }), { fails: [MemberSuspended] }),
-      guard<R["Hold"]>("holderUnderLimit", ({ world, target }) => world.where("Loan", (l) => l.member === target.member && running(l)).length < parameters.maxLoans || new LoanLimitReached({ member: target.member, limit: parameters.maxLoans }), { fails: [LoanLimitReached] })
+      guard<R["Hold"]>("holderUnderLimit", ({ world, target }) => {
+        const limit = limitOf(world.must("Member", target.member))
+        return world.where("Loan", (l) => l.member === target.member && running(l)).length < limit || new LoanLimitReached({ member: target.member, limit })
+      }, { fails: [LoanLimitReached] })
     ],
     effect: ({ world, target, now }) => {
       lend(world, target.copy, target.member, now)
@@ -137,14 +143,14 @@ export const actions = {
     ui: { label: "Cancel hold" }
   }),
   expireHold: action({
-    entity: "Hold", from: ["Ready"], to: "Expired", by: [], internal: true, description: "End a ready hold that was not collected in time.",
+    entity: "Hold", from: ["Ready"], to: "Lapsed", by: [], internal: true, description: "End a ready hold that was not collected in time.",
     effect: ({ world, target }) => passOn(world, target.copy),
     writes: { Copy: ["Available"] }
   })
 }
 
 export const timers = {
-  loanDue: timer({ entity: "Loan", state: "Open", description: "A loan not returned by its due date goes overdue.", at: (l) => l.due, actions: ["markOverdue"] }),
+  loanDue: timer({ entity: "Loan", state: "Open", description: "A loan not returned by its due date goes overdue.", at: (l) => l.dueAt, actions: ["markOverdue"], revision: 2 }),
   holdLapses: timer({ entity: "Hold", state: "Ready", description: "A ready hold lapses after holdDays.", at: (h) => (h.readyAt ?? h.stateEnteredAt) + holdWindow(), actions: ["expireHold"], uses: ["holdDays"] })
 }
 

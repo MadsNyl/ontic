@@ -3,7 +3,7 @@ import { entity, f, type RowsOf } from "ontic"
 
 export const entities = {
   Member: entity({
-    fields: { name: f.text(), email: f.text() },
+    fields: { name: f.text(), email: f.text(), tier: f.enum(["Standard", "Plus"]).default("Standard").describe("Plus members may borrow more at once.") },
     states: ["Active", "Suspended"],
     initial: "Active",
     title: "name"
@@ -22,19 +22,19 @@ export const entities = {
     title: "barcode"
   }),
   Loan: entity({
-    fields: { copy: f.ref("Copy"), member: f.ref("Member"), start: f.time(), due: f.time(), returnedAt: f.time().opt() },
+    fields: { copy: f.ref("Copy"), member: f.ref("Member"), start: f.time(), dueAt: f.time(), returnedAt: f.time().opt() },
     states: ["Open", "Overdue", "Returned"],
     initial: "Open",
     final: ["Returned"]
   }),
   Hold: entity({
     fields: { copy: f.ref("Copy"), member: f.ref("Member"), readyAt: f.time().opt() },
-    states: ["Waiting", "Ready", "Collected", "Expired", "Cancelled"],
+    states: ["Waiting", "Ready", "Collected", "Lapsed", "Cancelled"],
     initial: "Waiting",
-    final: ["Collected", "Expired", "Cancelled"]
+    final: ["Collected", "Lapsed", "Cancelled"]
   }),
   Fine: entity({
-    fields: { member: f.ref("Member"), loan: f.ref("Loan"), amount: f.money({ min: 1 }) },
+    fields: { member: f.ref("Member"), loan: f.ref("Loan"), amount: f.money({ min: 1 }), reason: f.enum(["Overdue", "Damage"]) },
     appendOnly: true
   })
 }

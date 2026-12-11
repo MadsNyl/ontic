@@ -6,6 +6,8 @@ export const parameters = {
   holdDays: 3,
   /** Running loans a member may have. */
   maxLoans: 3,
+  /** Running loans a Plus member may have. */
+  maxLoansPlus: 6,
   /** The fine for a loan that goes overdue, in cents. */
   overdueFine: 2_00
 }

@@ -8,6 +8,9 @@ const { invariant } = builders<Entities>()
 /** Loans still running (open or overdue). */
 export const running = (l: R["Loan"]) => l.state === "Open" || l.state === "Overdue"
 
+/** How many running loans a member may have, by tier. */
+export const limitOf = (m: R["Member"]) => (m.tier === "Plus" ? parameters.maxLoansPlus : parameters.maxLoans)
+
 export const invariants = [
   invariant({
     name: "lentCopyHasOneRunningLoan",
@@ -27,10 +30,11 @@ export const invariants = [
   }),
   invariant({
     name: "loanLimit",
-    description: "A member has at most maxLoans running loans.",
+    description: "A member has at most maxLoans running loans (maxLoansPlus on the Plus tier).",
     over: "Member",
-    uses: ["maxLoans"],
-    holds: (m, w) => w.where("Loan", (l) => l.member === m.id && running(l)).length <= parameters.maxLoans || `${m.name} has more than ${parameters.maxLoans} loans`
+    uses: ["maxLoans", "maxLoansPlus"],
+    revision: 2,
+    holds: (m, w) => w.where("Loan", (l) => l.member === m.id && running(l)).length <= limitOf(m) || `${m.name} has more than ${limitOf(m)} loans`
   }),
   invariant({
     name: "readyHoldReservesItsCopy",

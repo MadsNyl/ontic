@@ -38,7 +38,7 @@ export const glossary = {
   Waiting: { kind: "state", definition: "The hold waits for the copy to come back." },
   Ready: { kind: "state", definition: "The copy is reserved for the member, for a few days." },
   Collected: { kind: "state", definition: "The member collected the reserved copy." },
-  Expired: { kind: "state", definition: "The member did not collect the copy in time." },
+  Lapsed: { kind: "state", definition: "The member did not collect the copy in time." },
   Cancelled: { kind: "state", definition: "The hold was withdrawn." },
 
   // ---- actions
@@ -58,5 +58,6 @@ export const glossary = {
   expireHold: { kind: "action", definition: "End a ready hold that was not collected in time." },
 
   // ---- other concepts
-  Notice: { kind: "concept", definition: "A message to a member (email or push)." }
+  Notice: { kind: "concept", definition: "A message to a member (email or push)." },
+  Tier: { kind: "concept", definition: "How much a member may borrow at once: Standard or Plus." }
 } satisfies Glossary

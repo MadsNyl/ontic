@@ -16,5 +16,6 @@ export const taxonomy = {
   Loan: "Agreement",
   Hold: "Agreement",
   Fine: "Record",
-  Notice: "Record"
+  Notice: "Record",
+  Tier: "Party"
 } satisfies Taxonomy
