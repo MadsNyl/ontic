@@ -20,7 +20,7 @@
  */
 import { type Migration, renameSnapshot } from "../migrate.ts"
 import type { SpecSnapshot } from "../version.ts"
-import { type ColumnDef, columnSql, createTableSql, type DbSchema, ident, schemaOf, tableName, columnName } from "./ddl.ts"
+import { type ColumnDef, columnSql, createTableSql, type DbSchema, ident, schemaOf, sqlFindings, tableName, columnName } from "./ddl.ts"
 import { type Names, names } from "./names.ts"
 
 export interface MigrationSql {
@@ -35,6 +35,8 @@ const guarded = (create: string, to: number) =>
   create.replace(/ CHECK \((.*)\);$/, ` CHECK (spec_version < ${to} OR ($1));`)
 
 export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Migration, n: Names = names()): MigrationSql => {
+  const found = sqlFindings(newSpec, n)
+  if (found.length) throw new Error(`The ${newSpec.name} v${newSpec.version} schema cannot be generated: ${found.join("; ")}`)
   const actual = schemaOf(oldSpec, n)
   const target = schemaOf(newSpec, n)
   // The old schema with the migration's renames applied, so columns can be matched by their new names.
@@ -80,19 +82,19 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
       while (taken.has(name)) name = n.tempTable(k++)
       return [from, name, to] as const
     })
-    for (const [from, name] of temp) before.push(`ALTER TABLE ${tableName(from)} RENAME TO ${name};`, renamePrimaryKey(name, `${name}_pkey`))
-    for (const [, name, to] of temp) before.push(`ALTER TABLE ${name} RENAME TO ${tableName(to)};`, renamePrimaryKey(tableName(to), `${tableName(to)}_pkey`))
+    for (const [from, name] of temp) before.push(`ALTER TABLE ${ident(tableName(from))} RENAME TO ${ident(name)};`, renamePrimaryKey(name, `${name}_pkey`))
+    for (const [, name, to] of temp) before.push(`ALTER TABLE ${ident(name)} RENAME TO ${ident(tableName(to))};`, renamePrimaryKey(tableName(to), `${tableName(to)}_pkey`))
   } else {
-    for (const [from, to] of tableRenames) before.push(`ALTER TABLE ${tableName(from)} RENAME TO ${tableName(to)};`, renamePrimaryKey(tableName(to), `${tableName(to)}_pkey`))
+    for (const [from, to] of tableRenames) before.push(`ALTER TABLE ${ident(tableName(from))} RENAME TO ${ident(tableName(to))};`, renamePrimaryKey(tableName(to), `${tableName(to)}_pkey`))
   }
   const newEntities = new Set(target.tables.map((t) => t.entity))
-  for (const t of renamed.tables) if (!newEntities.has(t.entity)) after.push(`DROP TABLE IF EXISTS ${t.name} CASCADE;`)
+  for (const t of renamed.tables) if (!newEntities.has(t.entity)) after.push(`DROP TABLE IF EXISTS ${ident(t.name)} CASCADE;`)
 
   for (const table of target.tables) {
     const was = renamedTables.get(table.entity)
     if (!was) {
       before.push(createTableSql({ ...target, constraints: [] } as DbSchema, { ...table, columns: table.columns.map((c) => ({ ...c, notNull: c.name === "id" ? c.notNull : false })) }))
-      for (const c of table.columns) if (c.notNull) after.push(`ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} SET NOT NULL;`)
+      for (const c of table.columns) if (c.notNull) after.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} SET NOT NULL;`)
       continue
     }
     const oldEntity = Object.entries(m.renameEntities ?? {}).find(([, to]) => to === table.entity)?.[0] ?? table.entity
@@ -112,17 +114,17 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
         while (taken.has(name)) name = n.tempColumn(k++)
         temp.set(to, name)
       }
-      for (const [from, to] of renames) before.push(`ALTER TABLE ${table.name} RENAME COLUMN ${ident(columnName(from))} TO ${ident(temp.get(to)!)};`)
-      for (const [, to] of renames) before.push(`ALTER TABLE ${table.name} RENAME COLUMN ${ident(temp.get(to)!)} TO ${ident(columnName(to))};`)
+      for (const [from, to] of renames) before.push(`ALTER TABLE ${ident(table.name)} RENAME COLUMN ${ident(columnName(from))} TO ${ident(temp.get(to)!)};`)
+      for (const [, to] of renames) before.push(`ALTER TABLE ${ident(table.name)} RENAME COLUMN ${ident(temp.get(to)!)} TO ${ident(columnName(to))};`)
     } else {
-      for (const [from, to] of renames) before.push(`ALTER TABLE ${table.name} RENAME COLUMN ${ident(columnName(from))} TO ${ident(columnName(to))};`)
+      for (const [from, to] of renames) before.push(`ALTER TABLE ${ident(table.name)} RENAME COLUMN ${ident(columnName(from))} TO ${ident(columnName(to))};`)
     }
     const had = new Map(was.columns.map((c) => [c.name, c]))
     const has = new Map(table.columns.map((c) => [c.name, c]))
     if (table.appendOnly) {
       // Rows already stored were written under an older version (the column is missing before versions existed).
-      before.push(`ALTER TABLE ${table.name} ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT ${oldSpec.version};`)
-      before.push(`ALTER TABLE ${table.name} ALTER COLUMN spec_version SET DEFAULT ${newSpec.version};`)
+      before.push(`ALTER TABLE ${ident(table.name)} ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT ${oldSpec.version};`)
+      before.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN spec_version SET DEFAULT ${newSpec.version};`)
     }
     for (const c of table.columns) {
       if (c.name === "spec_version") continue
@@ -131,8 +133,8 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
         // Without the default: adding it in the same statement would fill existing rows, which the
         // migration gives values (or none) itself. The default applies to rows written from now on.
         const { default: fallback, ...bare } = c
-        before.push(`ALTER TABLE ${table.name} ADD COLUMN ${columnSql({ ...bare, notNull: false })};`)
-        if (fallback !== undefined) before.push(`ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} SET DEFAULT ${fallback};`)
+        before.push(`ALTER TABLE ${ident(table.name)} ADD COLUMN ${columnSql({ ...bare, notNull: false })};`)
+        if (fallback !== undefined) before.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} SET DEFAULT ${fallback};`)
         if (c.notNull) after.push(...notNull(table.name, c, table.appendOnly, newSpec.version, n))
         continue
       }
@@ -140,25 +142,25 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
         // The data step writes every row's converted value. The old default goes first: it may not
         // convert to the new type (42 is no boolean); the new one is set once the type has changed.
         before.push(
-          `ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} DROP NOT NULL;`,
-          `ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} DROP DEFAULT;`,
-          `ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} TYPE ${c.type} USING NULL;`,
-          ...(c.default !== undefined ? [`ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} SET DEFAULT ${c.default};`] : [])
+          `ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} DROP NOT NULL;`,
+          `ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} DROP DEFAULT;`,
+          `ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} TYPE ${c.type} USING NULL;`,
+          ...(c.default !== undefined ? [`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} SET DEFAULT ${c.default};`] : [])
         )
         if (c.notNull) after.push(...notNull(table.name, c, table.appendOnly, newSpec.version, n))
         continue
       }
-      if (o.notNull && !c.notNull) before.push(`ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} DROP NOT NULL;`)
+      if (o.notNull && !c.notNull) before.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} DROP NOT NULL;`)
       // Versioned checks (notNull below) on a column that became optional are not dropped here, by a name
       // that may be stale: the migrator drops them by ownership (Names.versionedNotNull), whatever they are called.
       if (!o.notNull && c.notNull) after.push(...notNull(table.name, c, table.appendOnly, newSpec.version, n))
-      if (o.default !== c.default) before.push(`ALTER TABLE ${table.name} ALTER COLUMN ${col(c)} ${c.default !== undefined ? `SET DEFAULT ${c.default}` : "DROP DEFAULT"};`)
+      if (o.default !== c.default) before.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(c)} ${c.default !== undefined ? `SET DEFAULT ${c.default}` : "DROP DEFAULT"};`)
     }
     for (const o of was.columns) {
       if (has.has(o.name)) continue
       // New rows must not need a value for a column that is about to go.
-      if (o.notNull) before.push(`ALTER TABLE ${table.name} ALTER COLUMN ${col(o)} DROP NOT NULL;`)
-      after.push(`ALTER TABLE ${table.name} DROP COLUMN IF EXISTS ${col(o)};`)
+      if (o.notNull) before.push(`ALTER TABLE ${ident(table.name)} ALTER COLUMN ${col(o)} DROP NOT NULL;`)
+      after.push(`ALTER TABLE ${ident(table.name)} DROP COLUMN IF EXISTS ${col(o)};`)
     }
   }
 
@@ -178,15 +180,15 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
  * fresh install gives it, found by the table's identity (whatever it is called now).
  */
 const renamePrimaryKey = (table: string, name: string) =>
-  `DO $$ DECLARE k text; BEGIN SELECT conname INTO k FROM pg_constraint WHERE conrelid = '${table}'::regclass AND contype = 'p'; ` +
-  `IF k IS NOT NULL AND k <> '${name}' THEN EXECUTE format('ALTER TABLE ${table} RENAME CONSTRAINT %I TO %I', k, '${name}'); END IF; END $$;`
+  `DO $$ DECLARE k text; BEGIN SELECT conname INTO k FROM pg_constraint WHERE conrelid = '${ident(table)}'::regclass AND contype = 'p'; ` +
+  `IF k IS NOT NULL AND k <> '${name}' THEN EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I', '${table}', k, '${name}'); END IF; END $$;`
 
-const col = (c: ColumnDef) => (c.field ? ident(c.name) : c.name)
+const col = (c: ColumnDef) => ident(c.name)
 
 const notNull = (table: string, c: ColumnDef, appendOnly: boolean, to: number, n: Names): ReadonlyArray<string> =>
   appendOnly
     ? [
-      `ALTER TABLE ${table} ADD CONSTRAINT ${table}_${c.name}_v${to}_not_null CHECK (spec_version < ${to} OR ${col(c)} IS NOT NULL);`,
-      `COMMENT ON CONSTRAINT ${table}_${c.name}_v${to}_not_null ON ${table} IS '${n.versionedNotNull}';`
+      `ALTER TABLE ${ident(table)} ADD CONSTRAINT ${ident(`${table}_${c.name}_v${to}_not_null`)} CHECK (spec_version < ${to} OR ${col(c)} IS NOT NULL);`,
+      `COMMENT ON CONSTRAINT ${ident(`${table}_${c.name}_v${to}_not_null`)} ON ${ident(table)} IS '${n.versionedNotNull}';`
     ]
-    : [`ALTER TABLE ${table} ALTER COLUMN ${col(c)} SET NOT NULL;`]
+    : [`ALTER TABLE ${ident(table)} ALTER COLUMN ${col(c)} SET NOT NULL;`]

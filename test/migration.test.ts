@@ -208,7 +208,7 @@ describe("migrating the library's v1 data to v2", () => {
         expect(text).toContain("[needs-data] Fine.reason")
         expect(text).toContain("[needs-repair] overdueMembersAreSuspended")
         expect(text).toContain(`repair overdueMembersAreSuspended: suspendMember on ${ids["cy"]} ok`)
-        expect(text).toContain(`ALTER TABLE loan RENAME COLUMN "due" TO "due_at";`)
+        expect(text).toContain(`ALTER TABLE "loan" RENAME COLUMN "due" TO "due_at";`)
         expect(text).toContain("Fine: 1 append-only row(s) upcast on read")
         expect(text).toContain("Rules of v2 the migrated data breaks:\n  none")
         // Holds now wait one day: Ann's ready hold is due two days earlier; Ben's is new (the repair readied it); Cy's is gone.

@@ -22,7 +22,7 @@
  * plan before the transaction commits.
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
-import { columnName, ddl, type DbSchema, prelude, schemaOf, tableName } from "../sql/ddl.ts"
+import { columnName, ddl, type DbSchema, prelude, schemaOf, sqlFindings, tableName } from "../sql/ddl.ts"
 import { freshInstallDifferences } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
@@ -149,7 +149,7 @@ export const inspect = (o: Ontology, history: SpecHistory) =>
     const tables = yield* existing(known)
     let populated = false
     for (const t of tables) {
-      if ((yield* run<{ n: number }>(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t} LIMIT 1) x`))[0]?.n) {
+      if ((yield* run<{ n: number }>(`SELECT count(*)::int AS n FROM (SELECT 1 FROM "${t}" LIMIT 1) x`))[0]?.n) {
         populated = true
         break
       }
@@ -282,7 +282,7 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
       const time = isTime(spec, e.name)
       const columns: Array<[string, string]> = [["id", "id"], ["createdAt", "created_at"], ["state", "state"], ["stateEnteredAt", "state_entered_at"], ...e.fields.map((f): [string, string] => [f.name, columnName(f.name)])]
       const hasVersion = e.appendOnly && withVersion.has(tableName(e.name))
-      const rows = yield* run<Record<string, unknown>>(`SELECT ${[...columns.map(([, c]) => `"${c}"`), ...(hasVersion ? ["spec_version"] : [])].join(", ")} FROM ${tableName(e.name)}`)
+      const rows = yield* run<Record<string, unknown>>(`SELECT ${[...columns.map(([, c]) => `"${c}"`), ...(hasVersion ? ["spec_version"] : [])].join(", ")} FROM "${tableName(e.name)}"`)
       const loaded: Array<AnyRow> = []
       for (const r of rows) {
         const row: Record<string, unknown> = {}
@@ -386,11 +386,11 @@ export const writeRows = (spec: SpecSnapshot, entity: string, insert: ReadonlyAr
     const value = valueFor(spec, entity)
     const t = tableName(entity)
     for (const row of insert) {
-      yield* run(`INSERT INTO ${t} (${columns.map((c) => `"${c.name}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`, columns.map((c) => value(row, c.name)))
+      yield* run(`INSERT INTO "${t}" (${columns.map((c) => `"${c.name}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`, columns.map((c) => value(row, c.name)))
     }
     const set = columns.filter((c) => c.name !== "id")
     for (const row of update) {
-      yield* run(`UPDATE ${t} SET ${set.map((c, i) => `"${c.name}" = $${i + 1}`).join(", ")} WHERE id = $${set.length + 1}`, [...set.map((c) => value(row, c.name)), row.id])
+      yield* run(`UPDATE "${t}" SET ${set.map((c, i) => `"${c.name}" = $${i + 1}`).join(", ")} WHERE id = $${set.length + 1}`, [...set.map((c) => value(row, c.name)), row.id])
     }
   })
 
@@ -696,9 +696,9 @@ const reconcileVersionedChecks = (spec: SpecSnapshot) =>
           const named = /_v(\d+)_not_null$/.exec(k.conname)
           const shaped = /^CHECK \(\(\(spec_version < (\d+)\) OR \((\w+|"[^"]+") IS NOT NULL\)\)\)$/.exec(k.def)
           if (!named || !shaped || named[1] !== shaped[1] || shaped[2]!.replace(/^"(.*)"$/, "$1") !== column) continue
-          yield* run(`COMMENT ON CONSTRAINT "${k.conname}" ON ${table} IS '${n.versionedNotNull}'`)
+          yield* run(`COMMENT ON CONSTRAINT "${k.conname}" ON "${table}" IS '${n.versionedNotNull}'`)
         }
-        if (!required.has(column)) yield* run(`ALTER TABLE ${table} DROP CONSTRAINT "${k.conname}"`)
+        if (!required.has(column)) yield* run(`ALTER TABLE "${table}" DROP CONSTRAINT "${k.conname}"`)
       }
     }
   })
@@ -804,6 +804,8 @@ export const startup = (o: Ontology, options: StartupOptions) =>
       for (const statement of outboxColumns(n)) yield* run(statement)
       yield* run(timersDdl(n))
       const current = snapshot(o)
+      const unsound = sqlFindings(o, n)
+      if (unsound.length) return yield* new MigrationError({ message: `Refusing to start: the ${o.name} v${current.version} schema cannot be generated: ${unsound.join("; ")}` })
       const verdict = decide(yield* inspect(o, options.history), options.history, current, options.adopt)
       switch (verdict.kind) {
         case "refuse":

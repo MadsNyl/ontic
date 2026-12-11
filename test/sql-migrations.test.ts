@@ -66,34 +66,34 @@ describe("lintMigration", () => {
 describe("migrationSql v1 → v2", () => {
   const { before, after } = migrationSql(v1, v2, v1to2)
   it("renames, adds nullable columns before the data step and requires them after", () => {
-    expect(before).toContain(`ALTER TABLE loan RENAME COLUMN "due" TO "due_at";`)
-    expect(before).toContain(`ALTER TABLE member ADD COLUMN "tier" text;`)
+    expect(before).toContain(`ALTER TABLE "loan" RENAME COLUMN "due" TO "due_at";`)
+    expect(before).toContain(`ALTER TABLE "member" ADD COLUMN "tier" text;`)
     // The default applies to rows written from now on; existing rows get the backfill.
-    expect(before).toContain(`ALTER TABLE member ALTER COLUMN "tier" SET DEFAULT 'Standard';`)
-    expect(after).toContain(`ALTER TABLE member ALTER COLUMN "tier" SET NOT NULL;`)
+    expect(before).toContain(`ALTER TABLE "member" ALTER COLUMN "tier" SET DEFAULT 'Standard';`)
+    expect(after).toContain(`ALTER TABLE "member" ALTER COLUMN "tier" SET NOT NULL;`)
     // Old rules go first under their stored names, new ones come back after the data.
-    expect(before).toContain(`DROP INDEX IF EXISTS one_open_loan_per_copy;`)
-    expect(after.some((s) => s.startsWith(`CREATE UNIQUE INDEX one_open_loan_per_copy ON loan ("copy")`))).toBe(true)
-    expect(before).toContain(`ALTER TABLE loan DROP CONSTRAINT IF EXISTS loan_starts_before_due;`)
+    expect(before).toContain(`DROP INDEX IF EXISTS "one_open_loan_per_copy";`)
+    expect(after.some((s) => s.startsWith(`CREATE UNIQUE INDEX "one_open_loan_per_copy" ON "loan" ("copy")`))).toBe(true)
+    expect(before).toContain(`ALTER TABLE "loan" DROP CONSTRAINT IF EXISTS "loan_starts_before_due";`)
     expect(after.find((s) => s.includes("loan_starts_before_due"))).toContain(`"due_at"`)
-    expect(before).toContain(`ALTER TABLE hold DROP CONSTRAINT IF EXISTS hold_state_one_of;`)
+    expect(before).toContain(`ALTER TABLE "hold" DROP CONSTRAINT IF EXISTS "hold_state_one_of";`)
     expect(after.find((s) => s.includes("hold_state_one_of"))).toContain("'Lapsed'")
     expect(after.find((s) => s.includes("hold_state_one_of"))).not.toContain("'Expired'")
   })
 
   it("append-only rows keep the version they were written under; new rules bind only new rows", () => {
-    expect(before).toContain(`ALTER TABLE fine ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT 1;`)
-    expect(before).toContain(`ALTER TABLE fine ALTER COLUMN spec_version SET DEFAULT 2;`)
-    expect(before).toContain(`ALTER TABLE fine ADD COLUMN "reason" text;`)
-    expect(after).toContain(`ALTER TABLE fine ADD CONSTRAINT fine_reason_v2_not_null CHECK (spec_version < 2 OR "reason" IS NOT NULL);`)
-    expect(after).toContain(`COMMENT ON CONSTRAINT fine_reason_v2_not_null ON fine IS 'ontic:versioned-not-null';`)
-    expect(after).toContain(`ALTER TABLE fine ADD CONSTRAINT fine_reason_one_of CHECK (spec_version < 2 OR ("reason" IN ('Overdue', 'Damage')));`)
+    expect(before).toContain(`ALTER TABLE "fine" ADD COLUMN IF NOT EXISTS spec_version integer NOT NULL DEFAULT 1;`)
+    expect(before).toContain(`ALTER TABLE "fine" ALTER COLUMN spec_version SET DEFAULT 2;`)
+    expect(before).toContain(`ALTER TABLE "fine" ADD COLUMN "reason" text;`)
+    expect(after).toContain(`ALTER TABLE "fine" ADD CONSTRAINT "fine_reason_v2_not_null" CHECK (spec_version < 2 OR "reason" IS NOT NULL);`)
+    expect(after).toContain(`COMMENT ON CONSTRAINT "fine_reason_v2_not_null" ON "fine" IS 'ontic:versioned-not-null';`)
+    expect(after).toContain(`ALTER TABLE "fine" ADD CONSTRAINT "fine_reason_one_of" CHECK (spec_version < 2 OR ("reason" IN ('Overdue', 'Damage')));`)
     expect([...before, ...after].some((s) => s.includes("UPDATE fine"))).toBe(false)
   })
 
   it("the versioned check's ownership marker follows the storage prefix", () => {
     const named = migrationSql(v1, v2, v1to2, names({ prefix: "library" }))
-    expect(named.after).toContain(`COMMENT ON CONSTRAINT fine_reason_v2_not_null ON fine IS 'library:versioned-not-null';`)
+    expect(named.after).toContain(`COMMENT ON CONSTRAINT "fine_reason_v2_not_null" ON "fine" IS 'library:versioned-not-null';`)
   })
 })
 

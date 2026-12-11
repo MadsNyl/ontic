@@ -198,7 +198,7 @@ describe("Postgres enforces the generated constraints", () => {
           seeds: {}
         })
         const statements = ddl(o).statements
-          .filter((statement) => statement.startsWith("CREATE TABLE optional_interval") || statement.startsWith("ALTER TABLE optional_interval"))
+          .filter((statement) => statement.startsWith(`CREATE TABLE "optional_interval"`) || statement.startsWith(`ALTER TABLE "optional_interval"`))
           .map(raw)
         const inspect = (startsAt?: number | null) => {
           const row: AnyRow = { id: "interval", createdAt: Date.parse(start), state: "", stateEnteredAt: Date.parse(start), startsAt, endsAt: Date.parse(end) }

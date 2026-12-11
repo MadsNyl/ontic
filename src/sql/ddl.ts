@@ -60,6 +60,8 @@ export interface ConstraintDef {
   readonly drop: string
   /** For a foreign key: the table it references. */
   readonly references?: string
+  /** Backed by an index, whose name is schema-wide (UNIQUE indexes, EXCLUDE constraints). */
+  readonly index?: boolean
 }
 
 export interface TableDef {
@@ -82,7 +84,7 @@ export interface DbSchema {
 export type SpecShape = Ontology | SpecSnapshot
 export const shapeOf = (o: SpecShape): SpecSnapshot => ("glossary" in o ? snapshot(o) : o)
 
-/** The tables, columns and named rules a spec (or a stored snapshot of one) needs. */
+/** The tables, columns and named rules a spec (or a stored snapshot of one) needs. Every identifier is quoted. */
 export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
   const o = shapeOf(spec)
   const tables: Array<TableDef> = []
@@ -93,9 +95,9 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
     constraints.push({
       name,
       table,
-      inline: `CONSTRAINT ${name} CHECK (${expr})`,
-      create: `ALTER TABLE ${table} ADD CONSTRAINT ${name} CHECK (${expr});`,
-      drop: `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${name};`
+      inline: `CONSTRAINT ${ident(name)} CHECK (${expr})`,
+      create: `ALTER TABLE ${ident(table)} ADD CONSTRAINT ${ident(name)} CHECK (${expr});`,
+      drop: `ALTER TABLE ${ident(table)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
     })
 
   for (const def of o.entities) {
@@ -125,8 +127,8 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
         constraints.push({
           name,
           table: t,
-          create: `ALTER TABLE ${t} ADD CONSTRAINT ${name} FOREIGN KEY (${ident(c)}) REFERENCES ${tableName(f.target!)}(id) DEFERRABLE INITIALLY DEFERRED;`,
-          drop: `ALTER TABLE ${t} DROP CONSTRAINT IF EXISTS ${name};`,
+          create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} FOREIGN KEY (${ident(c)}) REFERENCES ${ident(tableName(f.target!))}(id) DEFERRABLE INITIALLY DEFERRED;`,
+          drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`,
           references: tableName(f.target!)
         })
         enforced.push({ rule: `${entity}.${f.name} → ${f.target} (functional)`, as: f.optional ? "FOREIGN KEY" : "FOREIGN KEY + NOT NULL" })
@@ -139,8 +141,8 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
       constraints.push({
         name: `${t}_append_only`,
         table: t,
-        create: `CREATE TRIGGER ${t}_append_only BEFORE UPDATE OR DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION ${n.appendOnlyFunction}();`,
-        drop: `DROP TRIGGER IF EXISTS ${t}_append_only ON ${t};`
+        create: `CREATE TRIGGER ${ident(`${t}_append_only`)} BEFORE UPDATE OR DELETE ON ${ident(t)} FOR EACH ROW EXECUTE FUNCTION ${n.appendOnlyFunction}();`,
+        drop: `DROP TRIGGER IF EXISTS ${ident(`${t}_append_only`)} ON ${ident(t)};`
       })
       enforced.push({ rule: `${entity} appendOnly`, as: "TRIGGER" })
     }
@@ -152,15 +154,15 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
     const where = "whenStates" in c && c.whenStates ? ` WHERE state IN (${quoteList(c.whenStates)})` : ""
     switch (c.kind) {
       case "unique":
-        constraints.push({ name, table: t, create: `CREATE UNIQUE INDEX ${name} ON ${t} (${c.fields.map((f) => ident(columnName(f))).join(", ")})${where};`, drop: `DROP INDEX IF EXISTS ${name};` })
+        constraints.push({ name, table: t, index: true, create: `CREATE UNIQUE INDEX ${ident(name)} ON ${ident(t)} (${c.fields.map((f) => ident(columnName(f))).join(", ")})${where};`, drop: `DROP INDEX IF EXISTS ${ident(name)};` })
         enforced.push({ rule: c.name, as: "UNIQUE INDEX" })
         break
       case "ordered":
         constraints.push({
           name,
           table: t,
-          create: `ALTER TABLE ${t} ADD CONSTRAINT ${name} CHECK ((${ident(columnName(c.before))} < ${ident(columnName(c.after))}) IS TRUE);`,
-          drop: `ALTER TABLE ${t} DROP CONSTRAINT IF EXISTS ${name};`
+          create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} CHECK ((${ident(columnName(c.before))} < ${ident(columnName(c.after))}) IS TRUE);`,
+          drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
         })
         enforced.push({ rule: c.name, as: "CHECK" })
         break
@@ -169,8 +171,9 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
           constraints.push({
             name,
             table: t,
-            create: `ALTER TABLE ${t} ADD CONSTRAINT ${name} EXCLUDE USING gist (${ident(columnName(c.key[0]!))} WITH =, tstzrange(${ident(columnName(c.start))}, ${ident(columnName(c.end))}) WITH &&)${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""};`,
-            drop: `ALTER TABLE ${t} DROP CONSTRAINT IF EXISTS ${name};`
+            index: true,
+            create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING gist (${ident(columnName(c.key[0]!))} WITH =, tstzrange(${ident(columnName(c.start))}, ${ident(columnName(c.end))}) WITH &&)${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""};`,
+            drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
           })
           enforced.push({ rule: c.name, as: "EXCLUDE USING gist" })
         } else runtimeOnly.push({ rule: c.name, why: "the key is a path across tables" })
@@ -184,6 +187,61 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
   return { name: o.name, version: o.version, tables, constraints, enforced, runtimeOnly }
 }
 
+/** Postgres keeps identifiers up to 63 bytes and silently truncates longer ones. */
+const MAX_IDENTIFIER = 63
+const bytes = (s: string) => new TextEncoder().encode(s).length
+
+/**
+ * What would make the generated SQL wrong: names that are not plain
+ * identifiers, tables, columns or schema-wide names (indexes, the tables
+ * Ontic owns) that collide after normalisation, and names Postgres would
+ * truncate. Empty when the spec's schema can be created as generated.
+ */
+export const sqlFindings = (spec: SpecShape, n: Names = names()): Array<string> => {
+  const schema = schemaOf(spec, n)
+  const out: Array<string> = []
+  const plain = (what: string, name: string, from: string) => {
+    if (!/^[a-z_][a-z0-9_]*$/.test(name)) out.push(`${what} ${name} (from ${from}) is not a plain lower-case identifier`)
+    if (bytes(name) > MAX_IDENTIFIER) out.push(`${what} ${name} (from ${from}) is longer than ${MAX_IDENTIFIER} bytes: Postgres would truncate it`)
+  }
+  // Schema-wide: tables (and their primary key indexes), Ontic's own tables, index-backed rules.
+  const wide = new Map<string, string>([[n.meta, `Ontic's ${n.meta}`], [n.timers, `Ontic's ${n.timers}`], [n.outbox, `Ontic's ${n.outbox}`]])
+  const claim = (name: string, owner: string) => {
+    const other = wide.get(name)
+    if (other !== undefined && other !== owner) out.push(`${name} is the name of both ${other} and ${owner}`)
+    else wide.set(name, owner)
+  }
+  for (const t of schema.tables) {
+    plain("table", t.name, `entity ${t.entity}`)
+    claim(t.name, `entity ${t.entity}`)
+    claim(`${t.name}_pkey`, `entity ${t.entity}'s primary key`)
+    const columns = new Map<string, string>()
+    for (const c of t.columns) {
+      const from = c.field ? `${t.entity}.${c.field}` : `the bookkeeping column ${c.name}`
+      plain("column", c.name, from)
+      const other = columns.get(c.name)
+      if (other !== undefined) out.push(`column ${t.name}.${c.name} would hold both ${other} and ${from}`)
+      else columns.set(c.name, from)
+    }
+  }
+  const perTable = new Map<string, string>()
+  for (const c of schema.constraints) {
+    plain("rule", c.name, `${c.table}`)
+    if (c.index) claim(c.name, `the rule ${c.name} on ${c.table}`)
+    else {
+      const key = `${c.table}.${c.name}`
+      if (perTable.has(key)) out.push(`rule ${c.name} on ${c.table} is generated twice`)
+      perTable.set(key, c.name)
+    }
+  }
+  return out
+}
+
+const refuseFindings = (spec: SpecShape, n: Names) => {
+  const found = sqlFindings(spec, n)
+  if (found.length) throw new Error(`The ${shapeOf(spec).name} v${shapeOf(spec).version} schema cannot be generated: ${found.join("; ")}`)
+}
+
 /** Shared by every version: the meta table and the append-only trigger function. */
 export const prelude = (n: Names = names()): ReadonlyArray<string> => [
   `CREATE EXTENSION IF NOT EXISTS btree_gist;`,
@@ -195,11 +253,11 @@ END;
 $$ LANGUAGE plpgsql;`
 ]
 
-export const columnSql = (c: ColumnDef) => `${c.field ? ident(c.name) : c.name} ${c.type}${c.notNull ? " NOT NULL" : ""}${c.default !== undefined ? ` DEFAULT ${c.default}` : ""}`
+export const columnSql = (c: ColumnDef) => `${ident(c.name)} ${c.type}${c.notNull ? " NOT NULL" : ""}${c.default !== undefined ? ` DEFAULT ${c.default}` : ""}`
 
 export const createTableSql = (schema: DbSchema, table: TableDef) => {
   const inline = schema.constraints.filter((c) => c.table === table.name && c.inline).map((c) => `  ${c.inline}`)
-  return `CREATE TABLE ${table.name} (\n${[...table.columns.map((c) => `  ${columnSql(c)}`), ...inline].join(",\n")}\n);`
+  return `CREATE TABLE ${ident(table.name)} (\n${[...table.columns.map((c) => `  ${columnSql(c)}`), ...inline].join(",\n")}\n);`
 }
 
 export interface DdlReport {
@@ -212,6 +270,7 @@ export interface DdlReport {
 
 /** The whole schema of a fresh database at this version. */
 export const ddl = (spec: SpecShape, n: Names = names()): DdlReport => {
+  refuseFindings(spec, n)
   const schema = schemaOf(spec, n)
   const statements: Array<string> = [...prelude(n)]
   const separate = schema.constraints.filter((c) => !c.inline)
