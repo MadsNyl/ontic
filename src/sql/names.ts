@@ -30,6 +30,8 @@ export interface Names {
   readonly timers: string
   /** `<prefix>_outbox`: messages for services, written in the action's transaction. */
   readonly outbox: string
+  /** `<prefix>_row_seq`: the sequence every entity table's `created_seq` (the order rows were created in) is drawn from. */
+  readonly rowSequence: string
   /** The trigger function that refuses updates and deletes of append-only rows. */
   readonly appendOnlyFunction: string
   /** The comment marking a CHECK as the engine's own versioned NOT NULL check. */
@@ -68,6 +70,7 @@ export const names = (config: StorageConfig = {}): Names => {
     meta: `${prefix}_meta`,
     timers: `${prefix}_timers`,
     outbox: `${prefix}_outbox`,
+    rowSequence: `${prefix}_row_seq`,
     appendOnlyFunction: `${prefix}_append_only`,
     versionedNotNull: `${prefix}:versioned-not-null`,
     tempTable: (n) => `__${prefix}_table_${n}`,

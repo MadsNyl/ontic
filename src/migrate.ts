@@ -790,9 +790,10 @@ export const upcastRow = (
  *
  * A historical view holds only rows that existed when its step ran:
  * append-only rows written under a version at or before the step's source
- * (never rows written later), and mutable rows created at or before the clock
- * the step was applied at (`appliedAt`; when it is unknown, every mutable row).
- * Mutable rows carry today's values (renamed back): their history is not kept.
+ * (never rows written later), and the mutable rows `existed` says were there
+ * (the engine decides by the order rows were created in; without it, every
+ * mutable row). Mutable rows carry today's values (renamed back): their
+ * history is not kept.
  */
 export const upcastWorld = (
   stored: Store,
@@ -800,7 +801,10 @@ export const upcastWorld = (
   migrations: ReadonlyArray<Migration>,
   current: SpecSnapshot,
   snapshotOf: (version: number) => SpecSnapshot | undefined,
-  options: { readonly appliedAt?: (m: Migration) => number | undefined } = {}
+  options: {
+    /** Whether a mutable row (by its current entity name) existed when step `m` ran. Default: always. */
+    readonly existed?: (m: Migration, entity: string, row: AnyRow) => boolean
+  } = {}
 ): Store => {
   if (!older.length) return stored
   const lowest = Math.min(...older.map((o) => o.version))
@@ -833,14 +837,13 @@ export const upcastWorld = (
       const back = renameWorldBack(stored, full, k, snapshotOf)
       // Which current entity each name after step k is, to tell append-only and mutable rows apart.
       const currentName = new Map(current.entities.map((e) => [nameAfter(e.name, k), e.name]))
-      const at = options.appliedAt?.(full[k]!)
       const existed = (entity: string, row: AnyRow) => {
         const now = currentName.get(entity) ?? entity
         if (appendOnly.has(now)) {
           const step = olderStep.get(`${now}:${row.id}`)
           return step !== undefined && step <= k
         }
-        return at === undefined || row.createdAt <= at
+        return options.existed?.(full[k]!, now, row) ?? true
       }
       const tables = new Map([...back.tables].map(([e, rows]) => [e, new Map([...rows].filter(([, r]) => existed(e, r)))]))
       for (const o of older) {

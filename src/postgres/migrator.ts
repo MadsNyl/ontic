@@ -324,14 +324,22 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
   Effect.gen(function*() {
     const tables = new Map<string, Map<string, AnyRow>>()
     const older: Array<{ entity: string; id: string; version: number }> = []
-    const withVersion = new Set(
-      (yield* run<{ table_name: string }>(`SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'spec_version'`)).map((r) => r.table_name)
+    const bookkeeping = yield* run<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema() AND column_name IN ('spec_version', 'created_seq')`
     )
+    const withVersion = new Set(bookkeeping.filter((r) => r.column_name === "spec_version").map((r) => r.table_name))
+    const withOrder = new Set(bookkeeping.filter((r) => r.column_name === "created_seq").map((r) => r.table_name))
+    // When each row was created, in the row sequence (absent: written before rows were sequenced).
+    const createdSeq = new Map<string, number>()
     for (const e of spec.entities) {
       const time = isTime(spec, e.name)
       const columns: Array<[string, string]> = [["id", "id"], ["createdAt", "created_at"], ["state", "state"], ["stateEnteredAt", "state_entered_at"], ...e.fields.map((f): [string, string] => [f.name, columnName(f.name)])]
       const hasVersion = e.appendOnly && withVersion.has(tableName(e.name))
-      const rows = yield* run<Record<string, unknown>>(`SELECT ${[...columns.map(([, c]) => `"${c}"`), ...(hasVersion ? ["spec_version"] : [])].join(", ")} FROM "${tableName(e.name)}"`)
+      const hasOrder = withOrder.has(tableName(e.name))
+      const rows = yield* run<Record<string, unknown>>(
+        `SELECT ${[...columns.map(([, c]) => `"${c}"`), ...(hasVersion ? ["spec_version"] : []), ...(hasOrder ? ["created_seq"] : [])].join(", ")} FROM "${tableName(e.name)}"`
+      )
+      const order = new Map<string, number>()
       const loaded: Array<AnyRow> = []
       for (const r of rows) {
         const row: Record<string, unknown> = {}
@@ -341,13 +349,17 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
           row[field] = time(field) ? toMs(v) : v
         }
         loaded.push(row as AnyRow)
+        if (hasOrder && r["created_seq"] !== null && r["created_seq"] !== undefined) order.set(row["id"] as string, Number(r["created_seq"]))
         const written = hasVersion ? Number(r["spec_version"]) : spec.version
         if (e.appendOnly && written < spec.version) older.push({ entity: e.name, id: row["id"] as string, version: written })
       }
-      // Creation order, as the interpreter iterates rows (same rule as the engine's load).
+      // Creation order, as the interpreter iterates rows: by the row sequence, independent of ids. Rows
+      // written before it existed come first, by creation time, then a numeric id suffix, then id.
       const seq = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? 0)
-      loaded.sort((a, b) => a.createdAt - b.createdAt || seq(a.id) - seq(b.id) || a.id.localeCompare(b.id))
+      const ordinal = (r: AnyRow) => order.get(r.id) ?? -1
+      loaded.sort((a, b) => ordinal(a) - ordinal(b) || a.createdAt - b.createdAt || seq(a.id) - seq(b.id) || a.id.localeCompare(b.id))
       tables.set(e.name, new Map(loaded.map((r) => [r.id, r])))
+      for (const [id, n] of order) createdSeq.set(`${e.name}:${id}`, n)
     }
     const meta = yield* readMeta
     // The sequence default ids are made from: never below an id already stored (data adopted or written
@@ -363,25 +375,76 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
       // Each historical step's backfills see the world as the planner saw it at that step (upcastWorld).
       const snapshotAt = (version: number) => (version === spec.version ? spec : history.snapshots.find((s) => s.version === version))
       // Historical views hold only rows that existed when each step ran: append-only rows by the version
-      // that wrote them, mutable rows by creation time against the clock recorded when the step was applied.
-      store = upcastWorld(store, older, history.migrations, spec, snapshotAt, { appliedAt: (m) => appliedAt(meta, m) })
+      // that wrote them; mutable rows by the row sequence against the boundary recorded when the step was
+      // applied (rows without one were written before rows were sequenced, so before any such step), or,
+      // for steps recorded before boundaries were, by creation time against the step's clock.
+      store = upcastWorld(store, older, history.migrations, spec, snapshotAt, {
+        existed: (m, entity, row) => {
+          const record = stepRecord(meta, m)
+          if (record.rows !== undefined) {
+            const n = createdSeq.get(`${entity}:${row.id}`)
+            return n === undefined || n <= record.rows
+          }
+          return record.at === undefined || row.createdAt <= record.at
+        }
+      })
     }
     return { store, now: Number(meta.get("now") ?? 0), upcast: older.length }
   })
 
-/** The clock at which a migration step was applied, from its meta record (undefined: not recorded). */
-const appliedAt = (meta: ReadonlyMap<string, string>, m: Migration): number | undefined => {
+/**
+ * What a migration step's meta record says about when it ran: the clock
+ * (`at`) and the last value of the row sequence before its data step
+ * (`rows`). Either is undefined when the step was recorded without it.
+ */
+const stepRecord = (meta: ReadonlyMap<string, string>, m: Migration): { readonly at?: number; readonly rows?: number } => {
   const raw = meta.get(`migration:${m.from}->${m.to}`)
-  if (!raw) return undefined
+  if (!raw) return {}
   try {
-    const at = (JSON.parse(raw) as { readonly at?: unknown }).at
-    return typeof at === "number" ? at : undefined
+    const record = JSON.parse(raw) as { readonly at?: unknown; readonly rows?: unknown }
+    return { ...(typeof record.at === "number" ? { at: record.at } : {}), ...(typeof record.rows === "number" ? { rows: record.rows } : {}) }
   } catch {
-    return undefined
+    return {}
   }
 }
 
-const columnsOf = (schema: DbSchema, entity: string) => schema.tables.find((t) => t.entity === entity)!.columns.filter((c) => c.name !== "spec_version")
+/** The last value the row sequence handed out (0: none yet). */
+const rowSequenceValue = Effect.gen(function*() {
+  const n = yield* Storage
+  const [row] = yield* run<{ last_value: string | number; is_called: boolean }>(`SELECT last_value, is_called FROM ${n.rowSequence}`)
+  return row ? (row.is_called ? Number(row.last_value) : Number(row.last_value) - 1) : 0
+})
+
+/**
+ * Tables made before rows were sequenced get the row sequence and an empty
+ * `created_seq` column (their rows keep NULL: they come first, in the order
+ * they had); new rows are numbered from now on.
+ */
+const ensureRowOrder = (spec: SpecSnapshot) =>
+  Effect.gen(function*() {
+    const n = yield* Storage
+    yield* run(`CREATE SEQUENCE IF NOT EXISTS ${n.rowSequence}`)
+    const tables = schemaOf(spec, n).tables.map((t) => t.name)
+    const missing = yield* run<{ table_name: string }>(
+      `SELECT t.table_name FROM information_schema.tables t WHERE t.table_schema = current_schema() AND t.table_name = ANY($1::text[])
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = t.table_schema AND c.table_name = t.table_name AND c.column_name = 'created_seq')`,
+      [tables]
+    )
+    for (const { table_name } of missing) {
+      yield* run(`ALTER TABLE "${table_name}" ADD COLUMN created_seq bigint`)
+      yield* run(`ALTER TABLE "${table_name}" ALTER COLUMN created_seq SET DEFAULT nextval('${n.rowSequence}'::regclass)`)
+    }
+  })
+
+/** Bring storage made by earlier previews to the current form: index-backed rules, the row sequence. */
+const upgradeStorage = (spec: SpecSnapshot) =>
+  Effect.gen(function*() {
+    yield* upgradeIndexRules(spec)
+    yield* ensureRowOrder(spec)
+  })
+
+/** The columns rows are written to: spec_version and created_seq take their defaults. */
+const columnsOf = (schema: DbSchema, entity: string) => schema.tables.find((t) => t.entity === entity)!.columns.filter((c) => c.name !== "spec_version" && c.name !== "created_seq")
 
 const fieldOfColumn = (column: string) =>
   column === "created_at" ? "createdAt" : column === "state_entered_at" ? "stateEnteredAt" : column
@@ -782,13 +845,15 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
       yield* lock
       yield* checkLockKey(true)
       const plan = yield* planMigration(target, history, options)
-      yield* upgradeIndexRules(plan.steps[0]!.from)
+      yield* upgradeStorage(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {
         return yield* new MigrationError({
           message: `Migration v${plan.from}→v${plan.to} refused: the migrated data breaks ${plan.report.problems.length} rule(s) of v${plan.to}: ${plan.report.problems.slice(0, 5).map((p) => p.message).join("; ")}`,
           report: plan.report
         })
       }
+      // Every row that exists now existed when these steps ran; rows the data step creates do not.
+      const boundary = yield* rowSequenceValue
       for (const step of plan.steps) {
         for (const statement of step.sql.before) yield* run(statement)
         yield* reconcileVersionedChecks(step.to)
@@ -797,7 +862,7 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
         yield* run(`SET CONSTRAINTS ALL IMMEDIATE`)
         for (const statement of step.sql.after) yield* run(statement)
         yield* run(`SET CONSTRAINTS ALL DEFERRED`)
-        yield* setMeta(`migration:${step.migration.from}->${step.migration.to}`, JSON.stringify({ description: step.migration.description, statements: step.sql.before.length + step.sql.after.length, at: plan.now }))
+        yield* setMeta(`migration:${step.migration.from}->${step.migration.to}`, JSON.stringify({ description: step.migration.description, statements: step.sql.before.length + step.sql.after.length, at: plan.now, rows: boundary }))
       }
       const final = plan.steps.at(-1)!.after
       yield* writeOutbox(plan.report.outbox, plan.to)
@@ -898,7 +963,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
           return { kind: "fresh", seeded: options.seed !== undefined } as StartupResult
         }
         case "current": {
-          yield* upgradeIndexRules(current)
+          yield* upgradeStorage(current)
           const { store } = yield* loadWorld(current, options.history)
           const view = viewOf(o, store)
           const problems = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]

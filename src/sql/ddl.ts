@@ -107,7 +107,9 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
       { name: "id", type: "text PRIMARY KEY", notNull: false },
       { name: "created_at", type: "timestamptz", notNull: true },
       { name: "state", type: "text", notNull: true },
-      { name: "state_entered_at", type: "timestamptz", notNull: true }
+      { name: "state_entered_at", type: "timestamptz", notNull: true },
+      // The order rows were created in, independent of their ids (NULL for rows written before it existed).
+      { name: "created_seq", type: "bigint", notNull: false, default: `nextval('${n.rowSequence}'::regclass)` }
     ]
     if (def.states.length > 0) {
       check(t, `${t}_state_one_of`, `state IN (${quoteList(def.states)})`)
@@ -214,7 +216,7 @@ export const sqlFindings = (spec: SpecShape, n: Names = names()): Array<string> 
     if (bytes(name) > MAX_IDENTIFIER) out.push(`${what} ${name} (from ${from}) is longer than ${MAX_IDENTIFIER} bytes: Postgres would truncate it`)
   }
   // Schema-wide: tables (and their primary key indexes), Ontic's own tables, index-backed rules.
-  const wide = new Map<string, string>([[n.meta, `Ontic's ${n.meta}`], [n.timers, `Ontic's ${n.timers}`], [n.outbox, `Ontic's ${n.outbox}`]])
+  const wide = new Map<string, string>([[n.meta, `Ontic's ${n.meta}`], [n.timers, `Ontic's ${n.timers}`], [n.outbox, `Ontic's ${n.outbox}`], [n.rowSequence, `Ontic's ${n.rowSequence}`]])
   const claim = (name: string, owner: string) => {
     const other = wide.get(name)
     if (other !== undefined && other !== owner) out.push(`${name} is the name of both ${other} and ${owner}`)
@@ -255,6 +257,7 @@ const refuseFindings = (spec: SpecShape, n: Names) => {
 export const prelude = (n: Names = names()): ReadonlyArray<string> => [
   `CREATE EXTENSION IF NOT EXISTS btree_gist;`,
   `CREATE TABLE IF NOT EXISTS ${n.meta} (key text PRIMARY KEY, value text NOT NULL);`,
+  `CREATE SEQUENCE IF NOT EXISTS ${n.rowSequence};`,
   `CREATE OR REPLACE FUNCTION ${n.appendOnlyFunction}() RETURNS trigger AS $$
 BEGIN
   RAISE EXCEPTION '% rows are append-only', TG_TABLE_NAME;
