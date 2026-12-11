@@ -1234,8 +1234,10 @@ class DryRunDone extends Schema.TaggedError<DryRunDone>()("DryRunDone", {
 /**
  * Bring storage made by an earlier preview to the current form (rule
  * constraints, the row sequence, the lock key), in its own transaction under
- * the lock, whatever version the data is at; the startup does the same.
- * Returns what changed (nothing when the storage is current).
+ * the lock, on a database already at the current version. A database at an
+ * older version is left alone: its migration upgrades the storage inside its
+ * own transaction, so a refused migration changes nothing. Returns what
+ * changed (nothing when the storage is current or the version older).
  */
 export const upgradeStorageTo = (target: Ontology, history: SpecHistory, options: MigrationOptions = {}) =>
   Effect.gen(function*() {
@@ -1245,10 +1247,10 @@ export const upgradeStorageTo = (target: Ontology, history: SpecHistory, options
       yield* lock
       const current = snapshot(target)
       const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
-      if (verdict.kind === "fresh" || verdict.kind === "refuse" || verdict.adopted) return [] as ReadonlyArray<string>
+      // Only at the current version: a migration upgrades the storage inside its own transaction, so a refused one changes nothing.
+      if (verdict.kind !== "current" || verdict.adopted) return [] as ReadonlyArray<string>
       yield* checkLockKey(true)
-      const stored = verdict.kind === "current" ? current : history.snapshots.find((s) => s.version === verdict.from)
-      return stored ? yield* upgradeStorage(stored) : []
+      return yield* upgradeStorage(current)
     }))
   }).pipe(Effect.mapError(fail))
 
