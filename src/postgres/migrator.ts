@@ -23,7 +23,7 @@
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
 import { columnName, ddl, type DbSchema, prelude, schemaOf, snake, type SpecShape, sqlFindings, tableName } from "../sql/ddl.ts"
-import { catalogOf, freshCatalogOf, freshInstallDifferences } from "./catalog.ts"
+import { definitionOf, freshInstallDifferences, referenceRuleObjects, type RuleObject, ruleObjectsOf } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
 import type { AnyRow, Constraint, Ontology } from "../define.ts"
@@ -127,56 +127,23 @@ const checkLockKey = (record: boolean) =>
     }
   })
 
-/** An index on one of the spec's tables, as the catalog describes it. */
-interface IndexObject {
-  readonly table: string
-  readonly name: string
-  readonly method: string
-  readonly unique: boolean
-  /** The constraint it backs (an exclusion constraint), if any. */
-  readonly constraint: string | null
-  readonly deferrable: boolean | null
-  readonly mark: string | null
-  readonly columns: ReadonlyArray<string>
-  readonly predicate: string | null
-  readonly def: string
-}
-
-const unquote = (s: string) => s.replace(/^"(.*)"$/, "$1").replace(/""/g, '"')
-
-/** The literal states a partial rule's predicate lists, or undefined when it says anything other than `state IN (...)`. */
-const predicateStates = (predicate: string | null): ReadonlyArray<string> | undefined => {
-  if (predicate === null) return []
-  const literals = [...predicate.matchAll(/'((?:[^']|'')*)'::text/g)].map((m) => m[1]!.replace(/''/g, "'"))
-  const rest = predicate.replace(/'(?:[^']|'')*'::text/g, "").replace(/\b(state|ANY|ARRAY)\b/g, "").replace(/[\s()[\],=]/g, "")
-  return rest === "" && /\bstate\b/.test(predicate) ? literals : undefined
-}
-
-const sameSet = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => a.length === b.length && [...a].sort().join("\u0000") === [...b].sort().join("\u0000")
-
-/** Whether an index has exactly the definition a rule gives (method, columns, partial predicate), whatever it is called. */
-const definedAs = (o: IndexObject, rule: Constraint): boolean => {
-  const states = predicateStates(o.predicate)
-  if (!states || !sameSet(states, ("whenStates" in rule && rule.whenStates) || [])) return false
-  if (rule.kind === "unique") return o.method === "btree" && o.columns.join(",") === rule.fields.map(columnName).join(",")
-  if (rule.kind === "noOverlap" && rule.key.length === 1) {
-    const range = /tstzrange\(("[^"]+"|\w+), ("[^"]+"|\w+)\)/.exec(o.def)
-    return o.method === "gist" && o.columns.join(",") === columnName(rule.key[0]!) && !!range && unquote(range[1]!) === columnName(rule.start) && unquote(range[2]!) === columnName(rule.end)
-  }
-  return false
-}
-
 /**
- * Unique and no-overlap rules as the 0.1.0 preview made them (named by the
- * rule alone; unique rules as unique indexes; checked immediately), brought to
+ * Unique and no-overlap rules as the 0.1.0 preview made them (unique indexes
+ * and immediate exclusion constraints, named by the rule alone), brought to
  * the current form (`<prefix>_<rule>`, an exclusion constraint deferred to
- * commit, marked as Ontic's). Objects are recognised by what they are: a
- * rule's current constraint by Ontic's marker or its exact current
- * definition, a rule's legacy index by its old name together with exactly the
- * rule's definition; anything else is the application's and is never
- * touched. The whole plan is made before anything changes: a name the
- * current form needs that is held by an object not Ontic's refuses the
- * upgrade. Returns what changed.
+ * commit, marked `<prefix>:rule`).
+ *
+ * Ontic modifies or drops an object only when its whole definition (the
+ * index definition, and for a constraint its type, definition, deferrable
+ * and initially-deferred flags) is exactly what Ontic generates for the rule
+ * (the preview's generator for an object with the rule's old name, today's
+ * for one with its current name), or when it carries Ontic's marker. The
+ * generated definitions are made in scratch schemas inside rolled-back
+ * savepoints. Any other object with a name a rule needs refuses the upgrade,
+ * naming it, and is kept. The plan is made in full first; afterwards every
+ * rule's object is checked against what Ontic generates. When every rule
+ * already has its marked current constraint, nothing is compared or changed.
+ * Returns what changed.
  */
 const upgradeIndexRules = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
@@ -185,71 +152,68 @@ const upgradeIndexRules = (spec: SpecSnapshot) =>
     if (!rules.length) return [] as Array<string>
     const target = new Map(schemaOf(spec, n).constraints.filter((c) => c.index).map((c) => [c.name, c]))
     const tables = [...new Set(rules.map((r) => tableName(r.entity)))]
-    const objects = (yield* run<{ table: string; name: string; method: string; unique: boolean; constraint: string | null; deferrable: boolean | null; mark: string | null; columns: string; predicate: string | null; def: string }>(
-      `SELECT t.relname AS table, i.relname AS name, am.amname AS method, x.indisunique AS unique, k.conname AS constraint, k.condeferrable AS deferrable,
-              CASE WHEN k.oid IS NULL THEN obj_description(i.oid, 'pg_class') ELSE obj_description(k.oid, 'pg_constraint') END AS mark,
-              array_to_string(ARRAY(SELECT a.attname FROM unnest(x.indkey) WITH ORDINALITY u(attnum, ord) JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = u.attnum ORDER BY u.ord), ',') AS columns,
-              pg_get_expr(x.indpred, x.indrelid) AS predicate, pg_get_indexdef(x.indexrelid) AS def
-       FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_am am ON am.oid = i.relam
-       JOIN pg_namespace s ON s.oid = t.relnamespace LEFT JOIN pg_constraint k ON k.conindid = x.indexrelid AND k.conrelid = x.indrelid
-       WHERE s.nspname = current_schema() AND t.relname = ANY($1::text[]) AND NOT x.indisprimary`,
-      [tables]
-    )).map((r): IndexObject => ({ ...r, columns: r.columns ? r.columns.split(",") : [] }))
-    const plan: Array<{ readonly rule: Constraint; readonly name: string; readonly keep?: IndexObject; readonly legacy?: IndexObject }> = []
-    const claimed = new Set<IndexObject>()
+    const named = (objects: ReadonlyArray<RuleObject>, name: string) => objects.find((o) => o.name === name)
+    const objects = yield* ruleObjectsOf(tables)
+    const current = (rule: Constraint) => n.indexName(snake(rule.name))
+    if (rules.every((r) => named(objects, current(r))?.mark === n.ruleMark)) return [] as Array<string>
+
+    const reference = yield* referenceRuleObjects(spec)
+    const same = (o: RuleObject, want: RuleObject | undefined) => !!want && definitionOf(o) === definitionOf(want)
+    const isCurrent = (o: RuleObject) => rules.some((r) => o.name === current(r) && (o.mark === n.ruleMark || same(o, reference.current.get(o.name))))
+    const isLegacy = (o: RuleObject) => rules.some((r) => o.name === snake(r.name) && o.mark === null && same(o, reference.preview.get(o.name)))
+    const notOntics = (o: RuleObject) => `${o.name} on ${o.table} is not Ontic's: its definition is not what Ontic generates for the rule, and it has no Ontic marker`
+
+    const drops: Array<RuleObject> = []
+    const creates: Array<string> = []
+    const marks: Array<string> = []
+    const refused: Array<string> = []
     for (const rule of rules) {
-      const name = n.indexName(snake(rule.name))
-      const table = tableName(rule.entity)
-      const current = objects.find((o) => o.table === table && o.name === name && o.constraint === name && o.deferrable === true && (o.mark === n.ruleMark || o.mark === null) && definedAs(o, rule))
-      if (current) {
-        claimed.add(current)
-        plan.push({ rule, name, keep: current })
+      const name = current(rule)
+      const have = named(objects, name)
+      if (have && isCurrent(have)) {
+        if (have.mark === n.ruleMark && !same(have, reference.current.get(name))) {
+          drops.push(have)
+          creates.push(name)
+        } else if (have.mark === null) marks.push(name)
         continue
       }
-      const legacy = objects.find((o) => o.table === table && o.name === snake(rule.name) && o.mark === null && !claimed.has(o) && definedAs(o, rule) &&
-        (rule.kind === "unique" ? o.unique && o.constraint === null : o.constraint === o.name && o.deferrable === false))
-      if (legacy) claimed.add(legacy)
-      plan.push({ rule, name, ...(legacy ? { legacy } : {}) })
+      // Created now: its name must be free, or held by an object about to go (another rule's preview index).
+      if (have && !isLegacy(have)) refused.push(notOntics(have))
+      const old = named(objects, snake(rule.name))
+      if (old && isLegacy(old)) drops.push(old)
+      else if (old && !isCurrent(old)) refused.push(notOntics(old))
+      creates.push(name)
     }
-    // A name the current form needs must be free once the legacy objects are gone.
-    const going = new Set(plan.flatMap((p) => (p.legacy ? [p.legacy.name] : [])))
-    const needed = plan.filter((p) => !p.keep).map((p) => p.name)
-    const taken = needed.length
-      ? (yield* run<{ name: string }>(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() AND c.relname = ANY($1::text[])`, [needed])).map((r) => r.name).filter((x) => !going.has(x))
+    // A name the current form needs may also be held by a relation that is not an index on these tables.
+    const going = new Set(drops.map((d) => d.name))
+    const elsewhere = creates.length
+      ? (yield* run<{ name: string }>(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() AND c.relname = ANY($1::text[])`, [creates]))
+        .map((r) => r.name).filter((x) => !going.has(x) && !named(objects, x))
       : []
-    if (taken.length) {
-      return yield* new MigrationError({
-        message: `Refusing to upgrade the storage: ${taken.join(", ")} ${taken.length === 1 ? "is" : "are"} needed for Ontic's rule ${taken.length === 1 ? "constraint" : "constraints"} but ${taken.length === 1 ? "is" : "are"} not Ontic's (another index or relation has the name). Rename ${taken.length === 1 ? "it" : "them"}, then start again`
-      })
+    for (const x of elsewhere) refused.push(`${x} is not Ontic's: another relation has the name`)
+    if (refused.length) {
+      return yield* new MigrationError({ message: `Refusing to upgrade the storage: ${[...new Set(refused)].join("; ")}. Ontic never drops what it did not generate: rename or drop ${refused.length === 1 ? "it" : "them"} yourself, then start again` })
     }
+
     const changes: Array<string> = []
-    for (const p of plan) {
-      if (!p.legacy) continue
-      yield* run(p.legacy.constraint ? `ALTER TABLE "${p.legacy.table}" DROP CONSTRAINT "${p.legacy.constraint}"` : `DROP INDEX "${p.legacy.name}"`)
+    for (const d of drops) yield* run(d.constraint ? `ALTER TABLE "${d.table}" DROP CONSTRAINT "${d.name}"` : `DROP INDEX "${d.name}"`)
+    for (const name of creates) {
+      yield* run(target.get(name)!.create)
+      yield* run(target.get(name)!.mark!)
+      const replaced = drops.find((d) => d.name === name || rules.some((r) => current(r) === name && d.name === snake(r.name)))
+      changes.push(replaced ? `replaced ${replaced.name} with ${name} (deferred to commit)` : `created ${name}`)
     }
-    for (const p of plan) {
-      const want = target.get(p.name)!
-      if (p.keep) {
-        if (p.keep.mark === null) {
-          yield* run(want.mark!)
-          changes.push(`marked ${p.name} as Ontic's`)
-        }
-        continue
-      }
-      yield* run(want.create)
-      yield* run(want.mark!)
-      changes.push(p.legacy ? `replaced ${p.legacy.name} with ${p.name} (deferred to commit)` : `created ${p.name}`)
+    for (const name of marks) {
+      yield* run(target.get(name)!.mark!)
+      changes.push(`marked ${name} as Ontic's`)
     }
-    // Checked against a fresh install: the rule constraints must be exactly what one would have.
-    if (changes.some((c) => !c.startsWith("marked"))) {
-      const names = new Set(plan.map((p) => p.name))
-      const pick = (lines: ReadonlyArray<string>) => lines.filter((l) => names.has(l.split(" ")[1]!))
-      const actual = pick((yield* catalogOf(tables)).constraints)
-      const fresh = pick((yield* freshCatalogOf(spec)).constraints)
-      if (actual.join("\n") !== fresh.join("\n")) {
-        return yield* new MigrationError({ message: `The storage upgrade left rules that differ from a fresh install of v${spec.version}: ${actual.filter((x) => !fresh.includes(x)).concat(fresh.filter((x) => !actual.includes(x))).slice(0, 4).join("; ")}` })
-      }
-    }
+    // Every rule's object is now exactly what Ontic generates, and marked.
+    const after = yield* ruleObjectsOf(tables)
+    const wrong = rules.map(current).filter((name) => {
+      const o = named(after, name)
+      return !o || o.mark !== n.ruleMark || !same(o, reference.current.get(name))
+    })
+    if (wrong.length) return yield* new MigrationError({ message: `The storage upgrade left ${wrong.join(", ")} different from what Ontic generates for v${spec.version}` })
     return changes
   })
 

@@ -77,12 +77,13 @@ describe("legacy objects are recognised by what they are (review 2, B2)", () => 
           expect(yield* indexes("thing")).toEqual(["foo", "ontic_foo"])
         }))
 
-      it.effect("an index of the application's that has a rule's old name, but not its definition, is left alone", () =>
+      // Review 3 tightened this: an object with a name a rule needs that Ontic did not generate refuses the upgrade.
+      it.effect("an index of the application's that has a rule's old name, but not its definition, is kept, and the upgrade refuses", () =>
         Effect.gen(function*() {
           const o = spec([{ kind: "unique", name: "foo", entity: "Thing", fields: ["a"], message: "" }])
           yield* legacy(o, [`CREATE INDEX foo ON thing (b)`])
-          expect(failure(yield* Effect.exit(makeEngine(o, { clock: "virtual" })))).toBe("succeeded")
-          expect(yield* indexes("thing")).toEqual(["foo", "ontic_foo"])
+          expect(failure(yield* Effect.exit(makeEngine(o, { clock: "virtual" })))).toMatch(/foo on thing is not Ontic's/)
+          expect(yield* indexes("thing")).toEqual(["foo"])
         }))
     })
 })
