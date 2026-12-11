@@ -29,6 +29,15 @@ describe("the loader and the id counter (review 3, item 4)", () => {
     }
   })
 
+  it("a store with seq -1 is refused before an action creates anything (final review)", () => {
+    const store = { ...worldFromRows(library, { Member: [member] }), seq: -1 }
+    const out = execute(library, store, { action: "registerMember", actor: { role: "Librarian" }, input: { name: "Dee", email: "dee@example.com" }, now: 0 })
+    expect(out.ok).toBe(false)
+    if (!out.ok) expect(out.violations.map((x) => [x.layer, x.rule])).toEqual([["shape", BuiltInRule.seq]])
+    const unsafe = execute(library, { ...store, seq: 2 ** 60 }, { action: "registerMember", actor: { role: "Librarian" }, input: { name: "Dee", email: "dee@example.com" }, now: 0 })
+    expect(unsafe.ok).toBe(false)
+  })
+
   it("execute refuses on such a store rather than make an id from it", () => {
     const store = { ...worldFromRows(library, { Member: [member] }), seq: Number.NaN }
     const out = execute(library, store, { action: "registerMember", actor: { role: "Librarian" }, input: { name: "Dee", email: "dee@example.com" }, now: 0 })

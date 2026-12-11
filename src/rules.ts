@@ -252,6 +252,10 @@ export const checkInvariants = (o: Ontology, view: WorldView, scope?: LedgerScop
  * every row's own fields, ordered and disjoint rules. Whatever it could not
  * check is in `skipped`, with the reason.
  */
+/** The id counter default ids are made from must be a whole number of at least 0 (layer `shape`, rule `seq`). */
+const seqViolations = (seq: number): Array<Violation> =>
+  Number.isSafeInteger(seq) && seq >= 0 ? [] : [{ layer: "shape", rule: "seq", message: `The world's id counter ${String(seq)} is not a whole number of at least 0` }]
+
 export const checkLedger = (
   o: Ontology,
   world: WorldView | { readonly tables: ReadonlyMap<string, ReadonlyMap<string, AnyRow>>; readonly seq: number },
@@ -260,9 +264,7 @@ export const checkLedger = (
   const view = "tables" in world ? viewOf(o, world) : world
   const scope: LedgerScope | undefined = options.complete ? { complete: new Set(options.complete), skipped: [], partial: [] } : undefined
   // A store given directly: its id counter is what the next default id is made from.
-  const seq: Array<Violation> = "tables" in world && !(Number.isSafeInteger(world.seq) && world.seq >= 0)
-    ? [{ layer: "shape", rule: "seq", message: `The world's id counter ${String(world.seq)} is not a whole number of at least 0` }]
-    : []
+  const seq = "tables" in world ? seqViolations(world.seq) : []
   const violations = [...seq, ...checkShape(o, view, scope), ...checkConstraints(o, view, scope), ...checkInvariants(o, view, scope)]
   return { violations, skipped: scope?.skipped ?? [], partial: scope?.partial ?? [] }
 }

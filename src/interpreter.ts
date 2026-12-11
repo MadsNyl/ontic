@@ -276,6 +276,10 @@ const isValid = (schema: Schema.Top) => {
 }
 
 export const execute = (o: Ontology, store: Store, req: Request, options: InterpreterOptions = {}): Outcome => {
+  // The id counter is checked before any id is made from it.
+  if (!(Number.isSafeInteger(store.seq) && store.seq >= 0)) {
+    return { ok: false, violations: [{ layer: "shape", rule: BuiltInRule.seq, message: `The world's id counter ${String(store.seq)} is not a whole number of at least 0` }] }
+  }
   const draft = new Draft(store, options.newId ?? defaultIds)
   const ran: Array<string> = []
   const calls: Array<readonly [string, string]> = []
