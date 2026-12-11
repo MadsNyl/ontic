@@ -45,13 +45,27 @@ once another process has migrated the database.
 ## Storage names
 
 One prefix names everything Ontic owns in the database: `<prefix>_meta`
-(stamp, clock, id sequence, migration records), `<prefix>_timers` (the
-pending schedule), `<prefix>_outbox`, the trigger function
-`<prefix>_append_only()`, temporary names during migrations and the comment
-marking versioned checks. The advisory lock key is derived from the prefix
-unless given. Two applications can share a database when their prefixes (and
-so their lock keys) differ and their entity tables do not collide; to keep an
+(stamp, clock, id sequence, lock key, migration records), `<prefix>_timers`
+(the pending schedule), `<prefix>_outbox`, `<prefix>_row_seq` (the order
+rows were created in, kept in every entity table's `created_seq`), the
+trigger function `<prefix>_append_only()`, the indexes behind unique and
+no-overlap rules (`<prefix>_<rule>`: index names are schema-wide), temporary
+names during migrations and the comment marking versioned checks. Every
+identifier in the generated SQL is quoted, and `sqlFindings` (`ontic/sql`)
+reports names that would collide or that Postgres would truncate (63 bytes);
+the engine refuses to start on such a spec.
+
+The advisory lock key is the 53-bit hash of the prefix unless given. A
+database records the key it was created with, and refuses an engine or a
+migration configured with another: two keys would not exclude each other.
+Two applications can share a database (or a schema) when their prefixes, and
+so their lock keys, differ and their entity tables do not collide; to keep an
 application in its own Postgres schema, set `search_path` on its connection.
+
+Ontic never drops or empties what it does not own: an unstamped database
+that already has tables of the spec's names is refused unless they are
+exactly a fresh install (then kept), and `reset` truncates exactly the
+spec's tables and the outbox, without CASCADE.
 
 ## Clocks and timers
 

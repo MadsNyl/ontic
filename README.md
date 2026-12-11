@@ -13,7 +13,7 @@ Fields are Effect Schemas, refusals are typed errors, and running is an Effect.
 | 1 Glossary | controlled vocabulary | terms, definitions, labels, synonyms | lint: every name above is a term |
 | 2 Taxonomy | SKOS broader/narrower | `narrower: broader` | lint: every entity and role placed; `kind` values classified |
 | 3 Relations | RDFS domain/range | entities, fields (`f.*`, Effect Schemas), states | shape check, Schema decode, foreign keys, CHECK |
-| 4 Constraints | OWL functional, disjoint, oneOf | `unique`, `noOverlap`, `disjoint`, `ordered` | ledger before commit; UNIQUE, EXCLUDE, CHECK |
+| 4 Constraints | OWL functional, disjoint, oneOf | `unique`, `noOverlap`, `disjoint`, `ordered` | ledger before commit; deferred EXCLUDE, CHECK |
 | 5 Invariants | SHACL (closed world) | rules over the whole world | ledger before commit; the model checker |
 | 6 Behaviour | statecharts | roles, actions, guards, effects, timers, services | the interpreter |
 | 7 Scenarios | acceptance tests | seeds and stories | the scenario runner; coverage lint |

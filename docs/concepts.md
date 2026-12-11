@@ -55,8 +55,8 @@ where SQL can say them, by the database:
 
 | Kind | Meaning | In Postgres |
 |---|---|---|
-| `unique` | these fields are unique (optionally among rows in `whenStates`) | partial UNIQUE index |
-| `noOverlap` | rows sharing `key` do not overlap in time | `EXCLUDE USING gist` (single-field key) |
+| `unique` | these fields are unique (optionally among rows in `whenStates`) | exclusion constraint with `=`, deferred to commit |
+| `noOverlap` | rows sharing `key` do not overlap in time | `EXCLUDE USING gist` (single-field key), deferred to commit |
 | `disjoint` | two reference paths never reach the same row | runtime only |
 | `ordered` | `before < after` | CHECK |
 
