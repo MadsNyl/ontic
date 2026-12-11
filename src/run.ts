@@ -15,7 +15,7 @@
  *
  * Use it as `Interpreter.execute(o, store, request)`.
  */
-import { Clock, Effect, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import type { Actor, Ontology } from "./define.ts"
 import {
   advance as advanceCore,
@@ -24,12 +24,14 @@ import {
   type OutboxMessage,
   type Outcome,
   type TimerReport,
+  VIOLATION_LAYERS,
   type Violation
 } from "./interpreter.ts"
+import type { RefusalClass } from "./refusals.ts"
 import type { Change, Store } from "./world.ts"
 
 export const ViolationSchema = Schema.Struct({
-  layer: Schema.String,
+  layer: Schema.Literals(VIOLATION_LAYERS),
   rule: Schema.String,
   message: Schema.String,
   entity: Schema.optional(Schema.String),
@@ -45,9 +47,29 @@ export class Refused extends Schema.TaggedError<Refused>()("Refused", {
   action: Schema.String,
   violations: Schema.Array(ViolationSchema)
 }) {
-  /** The first typed refusal among the violations, if a guard returned one. */
-  get refusal(): Violation | undefined {
-    return this.violations.find((v) => v.tag !== undefined) as Violation | undefined
+  /** The first typed refusal among the violations, if a guard returned one (the same type as each violation). */
+  get refusal(): typeof ViolationSchema.Type | undefined {
+    return this.violations.find((v) => v.tag !== undefined)
+  }
+
+  /** Whether a guard refused with this refusal class. */
+  has(refusal: RefusalClass<any, any>): boolean {
+    return this.violations.some((v) => v.tag === refusal.identifier)
+  }
+
+  /**
+   * The refusal of this class, decoded back into an instance with its typed
+   * fields (and message), or none when no guard refused with it.
+   */
+  as<R extends RefusalClass<any, any>>(refusal: R): Option.Option<R["Type"]> {
+    const found = this.violations.find((v) => v.tag === refusal.identifier)
+    if (!found) return Option.none()
+    return Schema.decodeUnknownOption(refusal as unknown as Schema.Codec<R["Type"], unknown>)({ ...found.data, _tag: refusal.identifier })
+  }
+
+  /** A guard for errors: a `Refused` whose guards refused with this refusal class. */
+  static is(refusal: RefusalClass<any, any>): (u: unknown) => u is Refused {
+    return (u): u is Refused => u instanceof Refused && u.has(refusal)
   }
 }
 

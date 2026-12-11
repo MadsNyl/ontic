@@ -33,6 +33,18 @@ export type Money = number & Brand.Brand<"Money">
 /** The id of a row of entity `E`, e.g. `Id<"Session">` (a `SessionId`). */
 export type Id<E extends string> = string & Brand.Brand<`${E}Id`>
 
+export const Id = {
+  /**
+   * Brand a plain string as the id of a row of `entity`, e.g. for a typed
+   * refusal's field: `new NotYours({ recipe: Id.make("Recipe", row.id) })`.
+   * Nothing is looked up; the string must be non-empty.
+   */
+  make: <E extends string>(entity: E, id: string): Id<E> => {
+    if (typeof id !== "string" || id === "") throw new Error(`Id.make(${JSON.stringify(entity)}, …): an id is a non-empty string`)
+    return id as Id<E>
+  }
+}
+
 /** What a field means, beyond its JSON type. Read back with {@link fieldInfo}. */
 export interface FieldAnnotation {
   readonly kind: FieldKind

@@ -2,7 +2,7 @@
  * Layer 6: Behaviour. Who may do what, in which state, under which guards,
  * with which effects; and what happens on its own over time (timers).
  */
-import { builders, days, f, type RoleDef, type World } from "ontic"
+import { builders, days, f, Id, type RoleDef, type World } from "ontic"
 import type { Entities, R } from "./03-relations.ts"
 import { limitOf, running } from "./05-invariants.ts"
 import { parameters } from "./06-policy.ts"
@@ -18,20 +18,20 @@ export const roles: Readonly<Record<string, RoleDef>> = {
 // ---- guards shared by several actions
 const memberActive = guard<unknown, { readonly member: string }>(
   "memberActive",
-  ({ world, input }) => world.must("Member", input.member).state === "Active" || new MemberSuspended({ member: input.member as never }),
+  ({ world, input }) => world.must("Member", input.member).state === "Active" || new MemberSuspended({ member: Id.make("Member", input.member) }),
   { usesInput: true, fails: [MemberSuspended] }
 )
 const underLimit = guard<unknown, { readonly member: string }>(
   "underLimit",
   ({ world, input }) => {
     const limit = limitOf(world.must("Member", input.member))
-    return world.where("Loan", (l) => l.member === input.member && running(l)).length < limit || new LoanLimitReached({ member: input.member as never, limit })
+    return world.where("Loan", (l) => l.member === input.member && running(l)).length < limit || new LoanLimitReached({ member: Id.make("Member", input.member), limit })
   },
   { usesInput: true, fails: [LoanLimitReached] }
 )
 const forSelf = guard<unknown, { readonly member: string }>(
   "forSelf",
-  ({ actor, input }) => actor.role !== "Patron" || input.member === actor.id || new NotForOthers({ member: input.member as never }),
+  ({ actor, input }) => actor.role !== "Patron" || input.member === actor.id || new NotForOthers({ member: Id.make("Member", input.member) }),
   { usesInput: true, fails: [NotForOthers] }
 )
 

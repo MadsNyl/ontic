@@ -11,7 +11,9 @@ import { isRefusal, refusalData } from "./refusals.ts"
 import { checkConstraints, checkInvariants, checkShape } from "./rules.ts"
 import { Draft, defaultIds, viewOf, type Change, type Store } from "./world.ts"
 
-export type ViolationLayer = "action" | "role" | "state" | "input" | "guard" | "shape" | "constraint" | "invariant" | "migration"
+/** Which check refused: the action's own precheck (action, role, state, input, guard) or the ledger (shape, constraint, invariant), or a migration. */
+export const VIOLATION_LAYERS = ["action", "role", "state", "input", "guard", "shape", "constraint", "invariant", "migration"] as const
+export type ViolationLayer = (typeof VIOLATION_LAYERS)[number]
 
 export interface Violation {
   readonly layer: ViolationLayer
