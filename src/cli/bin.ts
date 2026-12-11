@@ -32,6 +32,10 @@ if (i >= 0 && (configPath === undefined || configPath.startsWith("--"))) {
   console.log(`✗ --config needs a value (--config <file>)\nnothing was run`)
   process.exit(1)
 }
+if (configPath !== undefined && configPath.trim() === "") {
+  console.log(`✗ --config needs a value, not an empty one (--config <file>)\nnothing was run`)
+  process.exit(1)
+}
 if (argv.indexOf("--config", i + 1) >= 0) {
   console.log(`✗ --config is given twice\nnothing was run`)
   process.exit(1)

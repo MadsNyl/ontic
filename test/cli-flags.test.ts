@@ -1,10 +1,13 @@
 /**
  * Pre-publish review of `ontic` (the command line): every argument is parsed
- * and validated before any database is opened (unknown flags, missing and
- * non-numeric values, unexpected positionals, invalid combinations), an
- * explicit `--db` wins over the URL variable, and `migrate --dry-run
- * --disposable` copies only a closed PGlite directory and, on Postgres,
- * quotes and bounds the copy's name and reports whether it was dropped.
+ * and validated before any database is opened (unknown flags, missing, empty
+ * and malformed values, counts that are not whole numbers from 1 up,
+ * unexpected positionals, invalid combinations), an explicit `--db` wins over
+ * the URL variable, every `migrate` mode refuses a PGlite directory whose
+ * postmaster.pid says it is open (a running pid, PGlite's -42, or a file that
+ * names no process) and warns about a stale one, and `migrate --dry-run
+ * --disposable` on Postgres quotes and bounds the copy's name and reports
+ * whether it was dropped.
  *
  * In-process (loadConfig + runCli, console.log captured), on temp PGlite
  * directories holding the v1 library world; the Postgres cases run when
@@ -14,13 +17,14 @@ import { PGlite } from "@electric-sql/pglite"
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import { runCli } from "../src/cli/main.ts"
+import { parseArgs, runCli } from "../src/cli/main.ts"
 import { type LoadedConfig, loadConfig } from "../src/cli/config.ts"
 import { ddl, names, pgliteLayer, postgresLayer, setMeta, type Store, timersDdl, withStorage, writeWorld } from "./lib.ts"
 import { v1, v1World } from "./support.ts"
@@ -102,6 +106,9 @@ beforeAll(async () => {
   pristine = join(mkdtempSync(join(tmpdir(), "ontic-flags-")), "data")
   await Effect.runPromise(installV1.pipe(Effect.provide(pgliteLayer({ dataDir: pristine })), Effect.orDie))
 })
+/** The three ways to run `ontic migrate` on a directory. */
+const MODES: ReadonlyArray<ReadonlyArray<string>> = [["migrate"], ["migrate", "--dry-run"], ["migrate", "--dry-run", "--disposable"]]
+
 const copyOfV1 = () => {
   const dir = join(mkdtempSync(join(tmpdir(), "ontic-flags-")), "data")
   cpSync(pristine, dir, { recursive: true })
@@ -120,8 +127,19 @@ describe("argument errors are reported before any database is opened", () => {
     ["a flag given twice", ["migrate", "--db", "DIR", "--db", "DIR"], /--db is given twice/],
     ["a flag of a command that takes none", ["scenarios", "--strict"], /unknown flag --strict for `ontic scenarios` \(it takes no flags\)/],
     ["a flag of another command", ["walk", "--depth", "3"], /unknown flag --depth for `ontic walk`.*valid: .*--walks <n>/],
-    ["a non-numeric count", ["explore", "--depth", "deep"], /--depth needs a whole number, not "deep"/],
+    ["a non-numeric count", ["explore", "--depth", "deep"], /--depth needs a whole number from 1 to 9007199254740991, not "deep"/],
+    ["a zero count", ["explore", "--depth", "0"], /--depth needs a whole number from 1 to 9007199254740991, not "0"/],
+    ["a negative count", ["walk", "--walks", "-3"], /--walks needs a whole number from 1 to 9007199254740991, not "-3"/],
+    ["a fractional count", ["walk", "--length", "2.5"], /--length needs a whole number from 1 to 9007199254740991, not "2\.5"/],
+    ["a count in exponent notation", ["explore", "--max", "1e3"], /--max needs a whole number from 1 to 9007199254740991, not "1e3"/],
+    ["a count past the safe integers", ["explore", "--depth", "9007199254740992"], /--depth needs a whole number from 1 to 9007199254740991, not "9007199254740992"/],
+    ["an empty count", ["explore", "--samples", ""], /--samples needs a whole number from 1 to 9007199254740991, not ""/],
     ["a non-numeric fraction", ["walk", "--ticks", "often"], /--ticks needs a number from 0 to 1, not "often"/],
+    ["a fraction above 1", ["walk", "--ticks", "1.5"], /--ticks needs a number from 0 to 1, not "1\.5"/],
+    ["an empty --db", ["migrate", "--dry-run", "--db", ""], /--db needs a value, not an empty one \(--db <dir>\)/],
+    ["a blank --seed", ["explore", "--seed", "  "], /--seed needs a value, not an empty one \(--seed <seed>\)/],
+    ["an empty --steps", ["dump", "--steps", "", "--out", "world.json"], /--steps needs a value, not an empty one/],
+    ["an empty version to diff", ["diff", ""], /an empty argument for `ontic diff`/],
     ["a third version to diff", ["diff", "1", "2", "3"], /unexpected argument "3" for `ontic diff`/],
     ["dump without its steps", ["dump", "--out", "world.json"], /`ontic dump` needs --steps <file>/]
   ]
@@ -139,8 +157,26 @@ describe("argument errors are reported before any database is opened", () => {
   })
 
   it("well-formed flags still run", async () => {
+    expect(parseArgs("explore", ["--depth", "1", "--max", String(Number.MAX_SAFE_INTEGER), "--rng", "-5", "--samples", "1"])).not.toHaveProperty("errors")
+    expect(parseArgs("walk", ["--ticks", "0", "--rng", "0"])).not.toHaveProperty("errors")
+    expect(parseArgs("walk", ["--ticks", "1"])).not.toHaveProperty("errors")
     expect((await ontic(["explore", "--depth", "2", "--max", "5000"])).ok).toBe(true)
     expect((await ontic(["walk", "--walks", "3", "--length", "5", "--rng", "1", "--ticks", "0.5"])).ok).toBe(true)
+  })
+
+  it("bin: an empty --config is refused, and nothing is loaded", () => {
+    let out = ""
+    let status = 0
+    try {
+      execFileSync(process.execPath, [join(root, "src/cli/bin.ts"), "lint", "--config", ""], { cwd: root, encoding: "utf8", stdio: "pipe" })
+    } catch (e) {
+      const failure = e as { stdout: string; stderr: string; status: number }
+      out = failure.stdout + failure.stderr
+      status = failure.status
+    }
+    expect(status).toBe(1)
+    expect(out).toMatch(/--config needs a value, not an empty one \(--config <file>\)/)
+    expect(out).toMatch(/nothing was run/)
   })
 
   it("an explicit --db wins over the URL variable, and the output says which database is used", async () => {
@@ -153,22 +189,27 @@ describe("argument errors are reported before any database is opened", () => {
   })
 })
 
-describe("--dry-run --disposable on PGlite copies only a closed directory", () => {
-  it("refuses a directory a running PGlite has open, and copies it once it is closed", async () => {
+describe("migrate refuses a PGlite directory a running PGlite has open", () => {
+  it("in every mode, and copies it once it is closed", async () => {
     const dir = copyOfV1()
     const live = new PGlite(dir, { extensions: { btree_gist } })
     await live.query("SELECT 1")
     const before = readdirSync(tmpdir()).filter((f) => f.startsWith("ontic-dry-")).length
-    let refused: { ok: boolean; out: string }
+    const refused: Array<{ ok: boolean; out: string }> = []
     try {
-      refused = await ontic(["migrate", "--dry-run", "--disposable", "--db", dir])
+      for (const mode of MODES) refused.push(await ontic([...mode, "--db", dir]))
     } finally {
       await live.close()
     }
-    expect(refused.ok).toBe(false)
-    expect(refused.out).toMatch(/is open \(it has a postmaster\.pid\)/)
-    expect(refused.out).toMatch(/stop the application/)
+    for (const r of refused) {
+      expect(r.ok).toBe(false)
+      expect(r.out).toMatch(/is open: its postmaster\.pid is PGlite's \(pid -42\)/)
+      expect(r.out).toMatch(/stop the application that uses it/i)
+      expect(r.out).toMatch(/nothing was run/i)
+      expect(r.out).not.toMatch(/rolled back|Applied|already at/)
+    }
     expect(readdirSync(tmpdir()).filter((f) => f.startsWith("ontic-dry-")).length).toBe(before)
+    expect(await versionOf(pgliteLayer({ dataDir: dir }))).toBe("1")
     const copied = await ontic(["migrate", "--dry-run", "--disposable", "--db", dir])
     expect(copied.out).toMatch(/Applied on a disposable copy/)
     expect(copied.ok).toBe(true)
@@ -250,15 +291,65 @@ describe.skipIf(!TEST_URL)("--dry-run --disposable on Postgres", () => {
   })
 })
 
-describe("migrate on a PGlite directory that may be open (decision after review)", () => {
-  it("warns when it has a postmaster.pid, and goes ahead", async () => {
+describe("migrate on a PGlite directory with a postmaster.pid (decision after review)", () => {
+  /** The pid of a process that has exited (and been reaped): certainly not running. */
+  const deadPid = () =>
+    new Promise<number>((done, fail) => {
+      const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
+      child.on("error", fail)
+      child.on("exit", () => done(child.pid!))
+    })
+  const withPid = (contents: string) => {
     const dir = copyOfV1()
-    writeFileSync(join(dir, "postmaster.pid"), "-42\n")
-    const dry = await ontic(["migrate", "--dry-run", "--db", dir])
-    expect(dry.out).toMatch(/another process may have this database open; stop it first/)
+    writeFileSync(join(dir, "postmaster.pid"), contents)
+    return dir
+  }
+
+  it("a stale file (its process is gone) is warned about, and every mode goes ahead", async () => {
+    const pid = await deadPid()
+    const warning = new RegExp(`has a postmaster\\.pid naming process ${pid}, which is not running`)
+    const dry = await ontic(["migrate", "--dry-run", "--db", withPid(`${pid}\n/some/data\n`)])
+    expect(dry.out).toMatch(warning)
     expect(dry.out).toMatch(/rolled back/)
     expect(dry.ok).toBe(true)
+    const disposableDir = withPid(`${pid}\n`)
+    const disposable = await ontic(["migrate", "--dry-run", "--disposable", "--db", disposableDir])
+    expect(disposable.out).toMatch(warning)
+    expect(disposable.out).toMatch(/Applied on a disposable copy/)
+    expect(disposable.ok).toBe(true)
+    expect(await versionOf(pgliteLayer({ dataDir: disposableDir }))).toBe("1")
+    const applyDir = withPid(`${pid}\n`)
+    const applied = await ontic(["migrate", "--db", applyDir])
+    expect(applied.out).toMatch(warning)
+    expect(applied.ok).toBe(true)
+    expect(await versionOf(pgliteLayer({ dataDir: applyDir }))).not.toBe("1")
     const closed = copyOfV1()
-    expect((await ontic(["migrate", "--dry-run", "--db", closed])).out).not.toMatch(/another process may have/)
+    expect((await ontic(["migrate", "--dry-run", "--db", closed])).out).not.toMatch(/postmaster/)
+  })
+
+  const refusals: ReadonlyArray<readonly [string, (dir: string) => void, RegExp]> = [
+    ["a running process's pid", (dir) => writeFileSync(join(dir, "postmaster.pid"), `${process.pid}\n`), new RegExp(`is open: its postmaster\\.pid names process ${process.pid}, which is running`)],
+    ["PGlite's placeholder pid (-42)", (dir) => writeFileSync(join(dir, "postmaster.pid"), "-42\n/pglite/data\n1796997096\n5432\n"), /is open: its postmaster\.pid is PGlite's \(pid -42\)/],
+    ["a first line that is not a pid", (dir) => writeFileSync(join(dir, "postmaster.pid"), "not a pid\n"), /may be open: its postmaster\.pid does not name a process \(its first line is "not a pid"\)/],
+    ["an empty file", (dir) => writeFileSync(join(dir, "postmaster.pid"), ""), /may be open: its postmaster\.pid does not name a process \(its first line is ""\)/],
+    ["pid 0", (dir) => writeFileSync(join(dir, "postmaster.pid"), "0\n"), /may be open: its postmaster\.pid does not name a process/],
+    ["a pid past the safe integers", (dir) => writeFileSync(join(dir, "postmaster.pid"), "99999999999999999999\n"), /may be open: its postmaster\.pid does not name a process/],
+    ["a file that cannot be read", (dir) => mkdirSync(join(dir, "postmaster.pid")), /may be open: its postmaster\.pid cannot be read/]
+  ]
+  it.each(refusals)("%s is refused by migrate, --dry-run and --dry-run --disposable, before the database is opened", async (_, plant, message) => {
+    const dir = copyOfV1()
+    plant(dir)
+    const before = readdirSync(tmpdir()).filter((f) => f.startsWith("ontic-dry-")).length
+    for (const mode of MODES) {
+      const { ok, out } = await ontic([...mode, "--db", dir])
+      expect(ok).toBe(false)
+      expect(out).toMatch(message)
+      expect(out).toMatch(/stop/i)
+      expect(out).toMatch(/nothing was run/i)
+      expect(out).not.toMatch(/Warning|rolled back|Applied|already at/)
+    }
+    expect(readdirSync(tmpdir()).filter((f) => f.startsWith("ontic-dry-")).length).toBe(before)
+    rmSync(join(dir, "postmaster.pid"), { recursive: true })
+    expect(await versionOf(pgliteLayer({ dataDir: dir }))).toBe("1")
   })
 })

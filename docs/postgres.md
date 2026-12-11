@@ -148,8 +148,17 @@ export default defineConfig({
 | `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version |
 
 The commands exit non-zero on any error, and check every argument before they
-open a database. `ontic migrate` uses `--db` when given, else the URL
-variable, else the config's PGlite directory, and says which. On a PGlite
-directory with a `postmaster.pid` (another process may have it open) the
-dry run and the apply go ahead with a warning: stop that process first. The
-disposable dry run refuses such a directory, since it copies the files.
+open a database: a flag's value is never empty, and a count (`--depth`,
+`--max`, `--walks`, ...) is a whole number from 1 up, in plain digits.
+`ontic migrate` uses `--db` when given, else the URL variable, else the
+config's PGlite directory, and says which. On a PGlite directory, it reads
+the `postmaster.pid` first. When the file says the directory is open, every
+mode (the apply, the dry run, the disposable dry run) refuses before opening
+it: the file names a running process; or it holds `-42`, the placeholder
+PGlite writes while any process has the directory open (it names no process,
+so it cannot be told from a file a crashed process left behind); or it cannot
+be read or names no process. Stop the process that uses the directory; remove
+the file only when you are sure nothing has it open. A file naming a process
+that is no longer running was left behind: every mode warns and goes ahead
+(the disposable dry run copies the directory, after checking it again once
+copied).

@@ -11,8 +11,9 @@
  *   migrate [--dry-run [--disposable]] [--db dir]   bring a database to the current version
  *
  * Options: --config <file> (default ontic.config.ts), read by bin.ts. Every argument is checked
- * against COMMANDS before anything runs: an unknown flag, a missing or malformed value, an extra
- * argument or an invalid combination is reported, and nothing is run.
+ * against COMMANDS before anything runs: an unknown flag, a missing, empty or malformed value (a count
+ * is a whole number from 1 up), an extra or empty argument or an invalid combination is reported, and
+ * nothing is run.
  */
 import { DateTime } from "effect"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -77,6 +78,30 @@ export interface ParsedArgs {
   readonly positional: ReadonlyArray<string>
 }
 
+/**
+ * What is wrong with a flag's value, if anything. Text is never empty (or blank); a count is a whole
+ * number from 1 to Number.MAX_SAFE_INTEGER written in plain digits (no sign, point or exponent: "1e3"
+ * and "2.0" are refused rather than read); an integer is a safe whole number, signed; a fraction is
+ * a plain decimal from 0 to 1.
+ */
+const valueProblem = (name: string, flag: Flag, value: string): string | undefined => {
+  const shown = JSON.stringify(value)
+  switch (flag.kind) {
+    case "switch":
+      return undefined
+    case "text":
+      return value.trim() === "" ? `${name} needs a value, not an empty one (${name} ${flag.value})` : undefined
+    case "count":
+      return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= 1
+        ? undefined
+        : `${name} needs a whole number from 1 to ${Number.MAX_SAFE_INTEGER}, not ${shown}`
+    case "integer":
+      return /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? undefined : `${name} needs a whole number, not ${shown}`
+    case "fraction":
+      return /^(\d+(\.\d*)?|\.\d+)$/.test(value) && Number(value) <= 1 ? undefined : `${name} needs a number from 0 to 1, not ${shown}`
+  }
+}
+
 /** Every argument of `ontic <command> ...args` checked against COMMANDS; the errors, or what was given. */
 export const parseArgs = (command: string, args: ReadonlyArray<string>): { readonly errors: ReadonlyArray<string> } | ParsedArgs => {
   const spec = COMMANDS[command]
@@ -88,7 +113,8 @@ export const parseArgs = (command: string, args: ReadonlyArray<string>): { reado
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!
     if (!a.startsWith("--")) {
-      positional.push(a)
+      if (a.trim() === "") errors.push(`an empty argument for \`ontic ${command}\``)
+      else positional.push(a)
       continue
     }
     const flag = spec.flags[a]
@@ -109,9 +135,8 @@ export const parseArgs = (command: string, args: ReadonlyArray<string>): { reado
       continue
     }
     i++
-    if (flag.kind === "count" && !/^\d+$/.test(value)) errors.push(`${a} needs a whole number, not ${JSON.stringify(value)}`)
-    else if (flag.kind === "integer" && !(/^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)))) errors.push(`${a} needs a whole number, not ${JSON.stringify(value)}`)
-    else if (flag.kind === "fraction" && !(/^(\d+(\.\d*)?|\.\d+)$/.test(value) && Number(value) <= 1)) errors.push(`${a} needs a number from 0 to 1, not ${JSON.stringify(value)}`)
+    const problem = valueProblem(a, flag, value)
+    if (problem) errors.push(problem)
     flags.set(a, value)
   }
   const max = spec.positionals?.max ?? 0
