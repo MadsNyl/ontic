@@ -8,6 +8,7 @@
  * committed next to the spec (`ontic snapshot`); the diff between two of
  * them is what a migration has to cover (`ontic/migrations`).
  */
+import { Schema } from "effect"
 import type { Constraint, Ontology } from "./define.ts"
 import { type FieldInfo, fieldInfo } from "./fields.ts"
 
@@ -128,43 +129,65 @@ export const snapshot = (o: Ontology): SpecSnapshot => {
 
 export const specHash = (o: Ontology): string => snapshot(o).hash
 
-const isObject = (u: unknown): u is Record<string, unknown> => typeof u === "object" && u !== null && !Array.isArray(u)
-const strings = (u: unknown) => Array.isArray(u) && u.every((x) => typeof x === "string")
+const Name = Schema.String
+const Names = Schema.Array(Schema.String)
+const opt = <S extends Schema.Top>(schema: S) => Schema.optionalKey(schema)
+const FieldFormat = Schema.Struct({
+  name: Name,
+  kind: Schema.Literals(["text", "ref", "enum", "int", "money", "time", "bool"]),
+  optional: Schema.Boolean,
+  target: opt(Name),
+  values: opt(Names),
+  min: opt(Schema.Finite),
+  max: opt(Schema.Finite),
+  doc: opt(Schema.String),
+  examples: opt(Schema.Array(Schema.Unknown)),
+  default: opt(Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]))
+})
+const EntityFormat = Schema.Struct({ name: Name, fields: Schema.Array(FieldFormat), states: Names, initial: opt(Name), final: Names, appendOnly: Schema.Boolean })
+const ruleBase = { name: Name, entity: Name, message: Schema.String, whenStates: opt(Names) }
+const ConstraintFormat = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("unique"), ...ruleBase, fields: Names }),
+  Schema.Struct({ kind: Schema.Literal("noOverlap"), ...ruleBase, key: Names, start: Name, end: Name }),
+  Schema.Struct({ kind: Schema.Literal("disjoint"), ...ruleBase, left: Names, right: Names }),
+  Schema.Struct({ kind: Schema.Literal("ordered"), name: Name, entity: Name, message: Schema.String, before: Name, after: Name })
+])
+const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+/**
+ * The snapshot file format (`v<N>.json`), nested values included. Keys it
+ * does not name (an application's own annotations) are allowed and ignored.
+ */
+export const SnapshotFormat = Schema.Struct({
+  name: Schema.String,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  hash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{1,32}$/)),
+  entities: Schema.Array(EntityFormat),
+  constraints: Schema.Array(ConstraintFormat),
+  invariants: Schema.Array(Schema.Struct({ name: Name, over: Name, whenStates: opt(Names), description: Schema.String, revision: opt(Revision), uses: opt(Names) })),
+  timers: Schema.Array(Schema.Struct({ name: Name, entity: Name, state: Name, description: Schema.String, actions: Names, priority: Schema.Finite, revision: opt(Revision), uses: opt(Names) })),
+  parameters: opt(Schema.Record(Schema.String, Schema.Union([Schema.Finite, Schema.String, Schema.Boolean])))
+})
+const checkFormat = Schema.decodeUnknownExit(SnapshotFormat)
 
 /**
  * What is wrong with a snapshot read from a file or handed in as history:
- * its shape, and whether its body hashes to the hash it records. A snapshot
- * is only used when this is empty (the engine and the CLI check every one).
+ * its shape, against the whole snapshot format (`SnapshotFormat`), and
+ * whether its body hashes to the hash it records. A snapshot is only used
+ * when this is empty (the engine, the CLI and the lint check every one).
  */
 export const snapshotFindings = (u: unknown): Array<string> => {
-  if (!isObject(u)) return ["malformed: not an object"]
-  const label = `v${String(u["version"])}`
+  const version = typeof u === "object" && u !== null ? (u as { version?: unknown }).version : undefined
+  const label = `v${String(version)}`
   const out: Array<string> = []
-  const bad = (what: string) => out.push(`${label} is malformed: ${what}`)
-  if (typeof u["name"] !== "string") bad("name is not a string")
-  if (!Number.isSafeInteger(u["version"]) || (u["version"] as number) < 1) bad("version is not a positive integer")
-  if (typeof u["hash"] !== "string" || !/^[0-9a-f]{1,32}$/.test(u["hash"])) bad("hash is not a hex string")
-  if (!Array.isArray(u["entities"])) bad("entities is not a list")
-  else {
-    for (const e of u["entities"] as ReadonlyArray<unknown>) {
-      if (!isObject(e) || typeof e["name"] !== "string") {
-        bad("an entity has no name")
-        continue
-      }
-      if (!Array.isArray(e["fields"]) || !(e["fields"] as ReadonlyArray<unknown>).every((x) => isObject(x) && typeof x["name"] === "string" && typeof x["kind"] === "string" && typeof x["optional"] === "boolean")) {
-        bad(`entities: ${e["name"]}'s fields are not a list of { name, kind, optional }`)
-      }
-      if (!strings(e["states"]) || !strings(e["final"]) || typeof e["appendOnly"] !== "boolean" || (e["initial"] !== undefined && typeof e["initial"] !== "string")) {
-        bad(`entities: ${e["name"]}'s states, final, initial or appendOnly`)
-      }
-    }
+  const format = checkFormat(u)
+  if (format._tag === "Failure") {
+    const error = format.cause.reasons.find((r) => r._tag === "Fail")?.error
+    out.push(`${label} is malformed: ${(error ? error.message : String(format.cause)).replace(/\s*\n\s*/g, " ")}`)
   }
-  if (!Array.isArray(u["constraints"]) || !(u["constraints"] as ReadonlyArray<unknown>).every((c) => isObject(c) && typeof c["kind"] === "string" && typeof c["name"] === "string")) bad("constraints are not a list of { kind, name, … }")
-  if (!Array.isArray(u["invariants"]) || !(u["invariants"] as ReadonlyArray<unknown>).every((i) => isObject(i) && typeof i["name"] === "string" && typeof i["over"] === "string")) bad("invariants are not a list of { name, over, … }")
-  if (!Array.isArray(u["timers"]) || !(u["timers"] as ReadonlyArray<unknown>).every((t) => isObject(t) && typeof t["name"] === "string" && typeof t["entity"] === "string" && typeof t["state"] === "string" && strings(t["actions"]))) bad("timers are not a list of { name, entity, state, actions, … }")
-  if (u["parameters"] !== undefined && (!isObject(u["parameters"]) || !Object.values(u["parameters"]).every((v) => ["number", "string", "boolean"].includes(typeof v)))) bad("parameters are not numbers, strings or booleans")
   if (out.length) return out
-  const actual = canonicalHash(u as unknown as SpecSnapshot)
-  if (actual !== u["hash"]) out.push(`${label}'s body hashes to ${actual}, not to its recorded hash ${String(u["hash"])}: the snapshot was edited or written by another algorithm`)
+  const snap = u as SpecSnapshot
+  const actual = canonicalHash(snap)
+  if (actual !== snap.hash) out.push(`${label}'s body hashes to ${actual}, not to its recorded hash ${snap.hash}: the snapshot was edited or written by another algorithm`)
   return out
 }

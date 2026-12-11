@@ -79,6 +79,27 @@ export const readSnapshots = (dir: string): ReadonlyArray<SpecSnapshot> => {
     .sort((a, b) => a.version - b.version)
 }
 
+/** What is wrong with each `v<N>.json` in a directory (unreadable, malformed, edited, misnamed); empty when all can be trusted. */
+export const snapshotFileFindings = (dir: string): Array<string> => {
+  let files: Array<string>
+  try {
+    files = readdirSync(dir).filter((f) => /^v\d+\.json$/.test(f))
+  } catch {
+    return []
+  }
+  return files.flatMap((f) => {
+    let read: unknown
+    try {
+      read = JSON.parse(readFileSync(join(dir, f), "utf8"))
+    } catch (e) {
+      return [`${f} is unreadable: ${(e as Error).message}`]
+    }
+    const found = snapshotFindings(read).map((x) => `${f}: ${x}`)
+    if (!found.length && `v${(read as SpecSnapshot).version}.json` !== f) found.push(`${f} records version ${(read as SpecSnapshot).version}`)
+    return found
+  })
+}
+
 /** The history the engine and the lint read: the snapshots in `dir` and the migration declarations. */
 export const loadHistory = (dir: string, migrations: ReadonlyArray<Migration> = []): SpecHistory => ({
   snapshots: readSnapshots(dir),

@@ -220,7 +220,7 @@ export const decide = (stored: Inspection, history: SpecHistory, current: SpecSn
 
 // ---------------------------------------------------------------- the path
 
-export interface Step {
+export interface MigrationStep {
   readonly migration: Migration
   readonly from: SpecSnapshot
   readonly to: SpecSnapshot
@@ -237,7 +237,7 @@ export const validatePath = (target: Ontology, history: SpecHistory, from: numbe
     const current = snapshot(target)
     const path = migrationPath(history.migrations, from, current.version)
     if (!path) return yield* new MigrationError({ message: `The database is at v${from}; there is no migration path to v${current.version}` })
-    const steps: Array<Step> = []
+    const steps: Array<MigrationStep> = []
     for (const m of path) {
       const a = m.from === current.version ? current : history.snapshots.find((s) => s.version === m.from)
       const b = m.to === current.version ? current : history.snapshots.find((s) => s.version === m.to)
@@ -525,7 +525,7 @@ export interface MigrationPlan {
   readonly from: number
   readonly to: number
   readonly changes: ReadonlyArray<SpecChange>
-  readonly steps: ReadonlyArray<Step & { readonly sql: MigrationSql; readonly before: Store; readonly after: Store; readonly force: ReadonlySet<string> }>
+  readonly steps: ReadonlyArray<MigrationStep & { readonly sql: MigrationSql; readonly before: Store; readonly after: Store; readonly force: ReadonlySet<string> }>
   readonly report: MigrationReport
   readonly now: number
   /** False when the database kept no timer schedule (written before versions): moved deadlines cannot be told. */
@@ -591,6 +591,16 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
           const t = transformWorldReporting(step.from, step.to, step.migration, store)
           store = t.store
           earlier.push(...t.unresolved)
+          // First its timers: they would fire at the stored clock while it runs, before it judges its
+          // data, and may change what it would find (a rule they restore). Only the running version has
+          // their actions as code. A timer the target declares identically is evaluated with the target's code;
+          // any other with rows in its state counts as due.
+          const due = dueInIntermediate(step.to, store, target, current, now)
+          if (due.length) {
+            return yield* new MigrationError({
+              message: `Under v${step.to.version} timers would already have fired (${due.slice(0, 5).join("; ")}), with actions only v${step.to.version} has as code: upgrade stepwise (deploy v${step.to.version} first, then v${current.version})`
+            })
+          }
           // An intermediate version is checked as far as its snapshot can be: shape and constraints (data).
           const broken = snapshotProblems(step.to, store)
           if (broken.length) {
@@ -607,15 +617,6 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
           }
           if (judged.broken.length) {
             return yield* new MigrationError({ message: `Migration v${step.migration.from}→v${step.migration.to} leaves data v${step.to.version} does not allow: ${judged.broken.slice(0, 5).join("; ")}` })
-          }
-          // Its timers would fire at the stored clock while it runs; only the running version has their
-          // actions as code. A timer the target declares identically is evaluated with the target's code;
-          // any other with rows in its state counts as due.
-          const due = dueInIntermediate(step.to, store, target, current, now)
-          if (due.length) {
-            return yield* new MigrationError({
-              message: `Under v${step.to.version} timers would already have fired (${due.slice(0, 5).join("; ")}), with actions only v${step.to.version} has as code: upgrade stepwise (deploy v${step.to.version} first, then v${current.version})`
-            })
           }
         }
         // Columns converted in place (USING NULL) get every row written again.
@@ -661,9 +662,10 @@ const renamedBefore = (step: MigrationPlan["steps"][number]): Store => ({
  * through table and column renames. A check on a column that is now optional,
  * or gone, is dropped; nothing else is ever dropped here, and only the table
  * of this name in the current schema is looked at. Checks made before the
- * marker existed are adopted when they have exactly the engine's shape: the
- * name `…_v<N>_not_null`, the definition `spec_version < N OR <col> IS NOT
- * NULL` with the same N, on exactly those two columns.
+ * marker existed are adopted when they carry no comment at all and have
+ * exactly the engine's shape: the name `…_v<N>_not_null`, the definition
+ * `spec_version < N OR <col> IS NOT NULL` with the same N, on exactly those
+ * two columns. A check with any other comment is never touched.
  */
 const reconcileVersionedChecks = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
@@ -682,7 +684,9 @@ const reconcileVersionedChecks = (spec: SpecSnapshot) =>
         const columns = k.columns.split(",").filter((x) => x !== "spec_version")
         if (columns.length !== 1 || !k.columns.split(",").includes("spec_version")) continue
         const column = columns[0]!
-        if (k.mark !== n.versionedNotNull) {
+        // A check with any other comment is someone's own, whatever it looks like: never adopted.
+        if (k.mark !== null && k.mark !== n.versionedNotNull) continue
+        if (k.mark === null) {
           const named = /_v(\d+)_not_null$/.exec(k.conname)
           const shaped = /^CHECK \(\(\(spec_version < (\d+)\) OR \((\w+|"[^"]+") IS NOT NULL\)\)\)$/.exec(k.def)
           if (!named || !shaped || named[1] !== shaped[1] || shaped[2]!.replace(/^"(.*)"$/, "$1") !== column) continue
@@ -782,6 +786,8 @@ export const startup = (o: Ontology, options: StartupOptions) =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     const n = yield* Storage
+    // Decided before this function's own transaction: a migration may only run in a transaction it owns.
+    const owned = yield* Effect.exit(ownTransaction("apply"))
     return yield* sql.withTransaction(Effect.gen(function*() {
       yield* lock
       yield* run(metaDdl(n))
@@ -829,6 +835,9 @@ export const startup = (o: Ontology, options: StartupOptions) =>
           return { kind: "current", stamped: verdict.adopted } as StartupResult
         }
         case "migrate":
+          if (owned._tag === "Failure") {
+            return yield* new MigrationError({ message: `Refusing to start: the database needs a migration, and a migration apply runs in its own transaction: start the engine outside the caller's transaction` })
+          }
           return {
             kind: "migrated",
             plan: yield* applyOwned(o, options.history, options).pipe(Effect.mapError((e) => new MigrationError({ message: `Refusing to start: ${e.message}`, ...(e.report ? { report: e.report } : {}) })))

@@ -448,17 +448,30 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
     // Messages other processes write (another engine, `ontic migrate`) send this worker no signal: it looks every so often.
     const retryEvery = Duration.toMillis(delivery?.retryEvery ?? "10 seconds")
 
+    // Requests the worker has taken and not yet answered; on shutdown they, and any still queued, fail.
+    let taking: ReadonlyArray<Request> = []
+    let stopped = false
+    const stoppedError = () => new EngineError({ message: "the outbox worker has stopped (its engine's scope closed): nothing was flushed" })
+    const settle = (rs: ReadonlyArray<Request>) => Effect.forEach(rs, (r) => (r.done ? Deferred.fail(r.done, stoppedError()) : Effect.void), { discard: true })
+    const stop = Effect.gen(function*() {
+      stopped = true
+      yield* settle(taking)
+      yield* settle(yield* Queue.clear(requests))
+    })
+
     const worker = Effect.gen(function*() {
       while (true) {
         const due = yield* nextEligible.pipe(Effect.orElseSucceed(() => 1000))
         const wait = due === undefined ? retryEvery : Math.min(Math.max(due, 1000), retryEvery)
         const taken = yield* Queue.takeAll(requests).pipe(Effect.timeoutOption(wait))
         const batch: ReadonlyArray<Request> = Option.isSome(taken) ? taken.value : [{ ignoreBackoff: false }]
+        taking = batch
         const result = yield* Effect.exit(drain(batch.some((r) => r.ignoreBackoff)))
         if (result._tag === "Failure" && !Cause.hasInterruptsOnly(result.cause)) yield* Effect.logWarning(`Outbox delivery: ${describeError(Cause.squash(result.cause))}`)
         for (const r of batch) {
           if (r.done) yield* Deferred.done(r.done, Exit.isSuccess(result) ? result : Exit.fail(new EngineError({ message: describeError(Cause.squash(result.cause)) })))
         }
+        taking = []
         if (result._tag === "Failure" && Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt
       }
     })
@@ -469,7 +482,10 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
       }
       if (!delivery) return { delivered: 0, failed: 0, remaining: yield* countPending.pipe(Effect.mapError(fail)) }
       const done = yield* Deferred.make<FlushResult, EngineError>()
+      if (stopped) return yield* stoppedError()
       yield* Queue.offer(requests, { ignoreBackoff: true, done })
+      // Stopped meanwhile (after the worker's last look at the queue): nobody will answer.
+      if (stopped) yield* Deferred.fail(done, stoppedError())
       return yield* Deferred.await(done)
     })
 
@@ -486,7 +502,7 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
     // Whatever is pending (a migration's repairs and timers, `ontic migrate` run without a handler, a
     // delivery that failed before a restart) is tried at once, backoff or not.
     if (delivery) {
-      yield* Effect.forkScoped(worker.pipe(Effect.updateContext((ctx: Context.Context<never>) => Context.omit(client.transactionService)(ctx))))
+      yield* Effect.forkScoped(worker.pipe(Effect.ensuring(stop), Effect.updateContext((ctx: Context.Context<never>) => Context.omit(client.transactionService)(ctx))))
       yield* wake(true)
     }
 

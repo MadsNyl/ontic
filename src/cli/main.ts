@@ -23,7 +23,7 @@ import { diffSpecs, lintHistory, lintMigration } from "../migrate.ts"
 import { runScenario } from "../scenarios.ts"
 import type { Scenario } from "../define.ts"
 import { snapshot, snapshotFindings, type SpecSnapshot } from "../version.ts"
-import { type LoadedConfig, loadHistory } from "./config.ts"
+import { type LoadedConfig, loadHistory, snapshotFileFindings } from "./config.ts"
 
 /** Flags that take a value; every other flag stands alone. */
 const VALUED = new Set(["--seed", "--depth", "--max", "--actions", "--walks", "--length", "--rng", "--ticks", "--samples", "--steps", "--out", "--db", "--config"])
@@ -60,6 +60,14 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     for (const f of findings) console.log(`${f.severity === "error" ? "✗" : "!"} L${f.layer} ${LAYER_NAMES[f.layer]} [${f.rule}] ${f.message}`)
     console.log(`lint: ${errors.length} errors, ${findings.length - errors.length} warnings`)
     if (errors.length) failed = true
+    // Every recorded snapshot is checked first: its whole format, and its body against its hash.
+    // Nothing else is linted over a history that cannot be trusted.
+    const untrusted = snapshotFileFindings(dir)
+    for (const finding of untrusted) console.log(`✗ migrations: ${finding}`)
+    if (untrusted.length) {
+      console.log(`migrations: not checked: the recorded snapshots cannot be trusted`)
+      return false
+    }
     // Migrations: the snapshot of this version is up to date, and every migration covers its diff.
     const h = history()
     const current = snapshot(spec)
