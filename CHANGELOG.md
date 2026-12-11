@@ -34,3 +34,5 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 - Term labels take any language tag; UI surfaces are free-form strings; the lint no longer warns about actions without a UI label.
 - Backfills of one step all read one fixed pre-backfill view; historical views hold only rows that existed at their step (mutable rows by the recorded step clock).
 - Fingerprints tell toolchains apart by the test runner too (the library itself is compiled).
+- Text fields refuse U+0000, which Postgres `text` cannot store (the interpreter accepted what the engine could not write).
+- An adapter's `forget` keys are deleted also when adopted data is migrated; `ontic migrate` on an up-to-date database exits 0.
