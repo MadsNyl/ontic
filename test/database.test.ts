@@ -91,10 +91,11 @@ interface Pair {
 }
 
 const constraintPairs: Record<string, Pair> = {
-  barcodeIsUnique: { good: { barcode: "W-2" }, bad: {}, code: "23505" },
+  // Unique rules are exclusion constraints (deferred to commit), so a duplicate is an exclusion violation.
+  barcodeIsUnique: { good: { barcode: "W-2" }, bad: {}, code: "23P01" },
   // Not overlapping in time, so only the unique index can refuse it.
-  oneOpenLoanPerCopy: { good: { state: "Returned", start: end, dueAt: later }, bad: { start: end, dueAt: later }, code: "23505" },
-  oneHoldPerMemberAndCopy: { good: { state: "Cancelled" }, bad: {}, code: "23505" },
+  oneOpenLoanPerCopy: { good: { state: "Returned", start: end, dueAt: later }, bad: { start: end, dueAt: later }, code: "23P01" },
+  oneHoldPerMemberAndCopy: { good: { state: "Cancelled" }, bad: {}, code: "23P01" },
   // Two running loans of one copy are already refused by oneOpenLoanPerCopy: drop it to see the exclusion constraint.
   loansOfACopyDoNotOverlap: { good: { start: end, dueAt: later }, bad: { start: "2027-01-04T12:30:00Z", dueAt: later }, code: "23P01", mask: ["oneOpenLoanPerCopy"] }
 }
@@ -174,7 +175,12 @@ describe("Postgres enforces the generated constraints", () => {
           } else {
             const pair = constraintPairs[c.name]
             if (!pair) throw new Error(`No witness pair for ${c.name}`)
-            for (const masked of pair.mask ?? []) setup.push(raw(`DROP INDEX IF EXISTS "${names().indexName(snake(masked))}"`))
+            for (const masked of pair.mask ?? []) {
+              const rule = library.constraints.find((x) => x.name === masked)!
+              // Deferred checks of the rows inserted so far run first: a table with pending checks cannot be altered.
+              setup.push(raw(`SET CONSTRAINTS ALL IMMEDIATE`))
+              setup.push(raw(`ALTER TABLE "${tableName(rule.entity)}" DROP CONSTRAINT IF EXISTS "${names().indexName(snake(masked))}"`))
+            }
             setup.push(insert(c.entity, "first", row))
             expect(yield* trySql(...setup, insert(c.entity, "second", { ...row, ...pair.good }))).toBe(accepted)
             expectRefused(yield* trySql(...setup, insert(c.entity, "second", { ...row, ...pair.bad })), pair.code, name)

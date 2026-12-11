@@ -155,8 +155,16 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
     const where = "whenStates" in c && c.whenStates ? ` WHERE state IN (${quoteList(c.whenStates)})` : ""
     switch (c.kind) {
       case "unique":
-        constraints.push({ name, table: t, index: true, create: `CREATE UNIQUE INDEX ${ident(name)} ON ${ident(t)} (${c.fields.map((f) => ident(columnName(f))).join(", ")})${where};`, drop: `DROP INDEX IF EXISTS ${ident(name)};` })
-        enforced.push({ rule: c.name, as: "UNIQUE INDEX" })
+        // An exclusion constraint with `=`, not a unique index: it can be deferred to commit, so rows written
+        // in any order within a transaction (each step legal) are accepted. Missing values never collide.
+        constraints.push({
+          name,
+          table: t,
+          index: true,
+          create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING btree (${c.fields.map((f) => `${ident(columnName(f))} WITH =`).join(", ")})${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""} DEFERRABLE INITIALLY DEFERRED;`,
+          drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
+        })
+        enforced.push({ rule: c.name, as: "EXCLUDE USING btree (deferred)" })
         break
       case "ordered":
         constraints.push({
@@ -173,10 +181,10 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
             name,
             table: t,
             index: true,
-            create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING gist (${ident(columnName(c.key[0]!))} WITH =, tstzrange(${ident(columnName(c.start))}, ${ident(columnName(c.end))}) WITH &&)${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""};`,
+            create: `ALTER TABLE ${ident(t)} ADD CONSTRAINT ${ident(name)} EXCLUDE USING gist (${ident(columnName(c.key[0]!))} WITH =, tstzrange(${ident(columnName(c.start))}, ${ident(columnName(c.end))}) WITH &&)${where.replace(" WHERE", " WHERE (")}${where ? ")" : ""} DEFERRABLE INITIALLY DEFERRED;`,
             drop: `ALTER TABLE ${ident(t)} DROP CONSTRAINT IF EXISTS ${ident(name)};`
           })
-          enforced.push({ rule: c.name, as: "EXCLUDE USING gist" })
+          enforced.push({ rule: c.name, as: "EXCLUDE USING gist (deferred)" })
         } else runtimeOnly.push({ rule: c.name, why: "the key is a path across tables" })
         break
       case "disjoint":

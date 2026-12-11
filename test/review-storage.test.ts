@@ -66,11 +66,17 @@ describe("storage prefix isolation (review H7)", () => {
       Effect.gen(function*() {
         const sql = yield* SqlClient.SqlClient
         yield* installV1()
-        // As the 0.1.0 previews named them: the rule's name alone.
-        for (const c of schemaOf(v1).constraints.filter((x) => x.index)) {
-          const legacy = snake(v1.constraints.find((r) => `${names().prefix}_${snake(r.name)}` === c.name)!.name)
-          if (c.create.startsWith("CREATE UNIQUE INDEX")) yield* sql.unsafe(`ALTER INDEX "${c.name}" RENAME TO "${legacy}"`)
-          else yield* sql.unsafe(`ALTER TABLE "${c.table}" RENAME CONSTRAINT "${c.name}" TO "${legacy}"`)
+        // As the 0.1.0 previews made them: named by the rule alone, unique rules as unique indexes,
+        // no-overlap rules as exclusion constraints checked immediately.
+        for (const rule of v1.constraints) {
+          if (rule.kind !== "unique" && rule.kind !== "noOverlap") continue
+          const c = schemaOf(v1).constraints.find((x) => x.name === names().indexName(snake(rule.name)))!
+          const legacy = snake(rule.name)
+          yield* sql.unsafe(`ALTER TABLE "${c.table}" DROP CONSTRAINT "${c.name}"`)
+          if (rule.kind === "unique") {
+            const where = rule.whenStates ? ` WHERE state IN (${rule.whenStates.map((x) => `'${x}'`).join(", ")})` : ""
+            yield* sql.unsafe(`CREATE UNIQUE INDEX ${legacy} ON ${c.table} (${rule.fields.map((f) => `"${f}"`).join(", ")})${where}`)
+          } else yield* sql.unsafe(c.create.replace(`"${c.name}"`, legacy).replace(" DEFERRABLE INITIALLY DEFERRED", ""))
         }
         yield* makeEngine(library, { history: libraryHistory, clock: "virtual" })
         const { migrated, fresh } = yield* expectCatalogParity(library)

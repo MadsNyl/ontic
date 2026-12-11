@@ -123,25 +123,34 @@ const checkLockKey = (record: boolean) =>
   })
 
 /**
- * Index-backed rules (unique, no-overlap) were named without the storage
- * prefix before 0.1.0. Such an index on the rule's table is renamed to the
- * prefixed name, so the generated SQL finds it.
+ * Index-backed rules (unique, no-overlap) as 0.1.0 previews made them: named
+ * without the storage prefix, unique rules as unique indexes, both checked
+ * immediately. Such an index or constraint on the rule's table is replaced by
+ * the current definition (prefixed, an exclusion constraint deferred to
+ * commit), so the generated SQL finds it and every write order is accepted.
  */
-const upgradeIndexNames = (spec: SpecSnapshot) =>
+const upgradeIndexRules = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
     const n = yield* Storage
+    const wanted = new Map(schemaOf(spec, n).constraints.filter((c) => c.index).map((c) => [c.name, c]))
     for (const c of spec.constraints) {
       if (c.kind !== "unique" && !(c.kind === "noOverlap" && c.key.length === 1)) continue
       const legacy = snake(c.name)
       const prefixed = n.indexName(legacy)
       const table = tableName(c.entity)
-      const found = (yield* run<{ name: string }>(
-        `SELECT i.relname AS name FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_namespace s ON s.oid = t.relnamespace
+      const found = yield* run<{ name: string; constraint: string | null; deferrable: boolean | null }>(
+        `SELECT i.relname AS name, k.conname AS constraint, k.condeferrable AS deferrable
+         FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_namespace s ON s.oid = t.relnamespace
+         LEFT JOIN pg_constraint k ON k.conindid = x.indexrelid AND k.conrelid = x.indrelid
          WHERE s.nspname = current_schema() AND t.relname = $1 AND i.relname = ANY($2::text[])`,
         [table, [legacy, prefixed]]
-      )).map((r) => r.name)
-      if (!found.includes(legacy) || found.includes(prefixed)) continue
-      yield* run(c.kind === "unique" ? `ALTER INDEX "${legacy}" RENAME TO "${prefixed}"` : `ALTER TABLE "${table}" RENAME CONSTRAINT "${legacy}" TO "${prefixed}"`)
+      )
+      const current = found.find((r) => r.name === prefixed && r.constraint === prefixed && r.deferrable)
+      if (current) continue
+      for (const r of found) {
+        yield* run(r.constraint ? `ALTER TABLE "${table}" DROP CONSTRAINT "${r.constraint}"` : `DROP INDEX "${r.name}"`)
+      }
+      if (found.length) yield* run(wanted.get(prefixed)!.create)
     }
   })
 
@@ -773,7 +782,7 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
       yield* lock
       yield* checkLockKey(true)
       const plan = yield* planMigration(target, history, options)
-      yield* upgradeIndexNames(plan.steps[0]!.from)
+      yield* upgradeIndexRules(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {
         return yield* new MigrationError({
           message: `Migration v${plan.from}→v${plan.to} refused: the migrated data breaks ${plan.report.problems.length} rule(s) of v${plan.to}: ${plan.report.problems.slice(0, 5).map((p) => p.message).join("; ")}`,
@@ -889,7 +898,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
           return { kind: "fresh", seeded: options.seed !== undefined } as StartupResult
         }
         case "current": {
-          yield* upgradeIndexNames(current)
+          yield* upgradeIndexRules(current)
           const { store } = yield* loadWorld(current, options.history)
           const view = viewOf(o, store)
           const problems = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]
