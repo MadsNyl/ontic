@@ -89,7 +89,7 @@ const covered = (
     if (c.op !== "update" || c.before.state === c.after.state || !c.by) return
     const a = o.actions[c.by]
     if (!a) return
-    if (c.entity === a.entity && c.after.state === a.to) out.push(`move:${c.entity}:${c.before.state}>${c.after.state}`)
+    if (c.own) out.push(`move:${c.entity}:${c.before.state}>${c.after.state}`)
     else if ((a.writes?.[c.entity] ?? []).includes(c.after.state)) out.push(`write:${c.by}:${c.entity}>${c.after.state}`)
   }
   for (const f of fired) out.push(`timer:${f.timer}>${f.action}`, `ok:${f.action}`)

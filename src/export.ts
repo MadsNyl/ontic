@@ -189,8 +189,8 @@ export const toMermaid = (o: Ontology): string => {
         for (const from of froms) edges.add(`  ${from} --> ${a.to ?? from}: ${label}`)
       }
       for (const st of a.writes?.[entity] ?? []) {
-        // From the states the action's own rows can be in; other rows of the entity: any open state.
-        const froms = a.entity === entity && !a.creates ? (a.from ?? open) : open
+        // The effect may write any row of the entity, not only its target: from every open state (and the target's).
+        const froms = a.entity === entity && !a.creates ? [...new Set([...open, ...(a.from ?? [])])] : open
         for (const from of froms) if (from !== st && (a.entity !== entity || a.to !== st)) edges.add(`  ${from} --> ${st}: ${label} (may write)`)
       }
     }

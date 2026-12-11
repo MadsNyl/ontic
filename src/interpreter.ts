@@ -296,7 +296,7 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
       const before = pre.target
       let subject = before
       if (subject && action.to && action.to !== subject.state) {
-        subject = draft.update(action.entity, subject.id, { state: action.to, stateEnteredAt: r.now })
+        subject = draft.update(action.entity, subject.id, { state: action.to, stateEnteredAt: r.now }, true)
       }
       const world = worldFor(o, draft, r.now, (name, args) => {
         if (refusal) throw refusal

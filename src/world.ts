@@ -15,7 +15,16 @@ export interface Store {
 
 export type Change =
   | { readonly op: "create"; readonly entity: string; readonly row: AnyRow; readonly by?: string }
-  | { readonly op: "update"; readonly entity: string; readonly id: string; readonly before: AnyRow; readonly after: AnyRow; readonly by?: string }
+  | {
+    readonly op: "update"
+    readonly entity: string
+    readonly id: string
+    readonly before: AnyRow
+    readonly after: AnyRow
+    readonly by?: string
+    /** The action's own transition (its `to`, on its target), not a write of its effect. */
+    readonly own?: true
+  }
 
 export const emptyStore = (o: Ontology): Store => ({
   tables: new Map(Object.keys(o.entities).map((name) => [name, new Map()])),
@@ -119,13 +128,13 @@ export class Draft {
     return row
   }
 
-  update(entity: string, id: string, patch: Record<string, unknown>): AnyRow {
+  update(entity: string, id: string, patch: Record<string, unknown>, own = false): AnyRow {
     const t = this.writable(entity)
     const before = t.get(id)
     if (!before) throw new Error(`${entity} ${id} does not exist`)
     const after: AnyRow = Object.freeze(present({ ...before, ...patch, id }))
     t.set(id, after)
-    this.changes.push({ op: "update", entity, id, before, after, ...(this.by ? { by: this.by } : {}) })
+    this.changes.push({ op: "update", entity, id, before, after, ...(this.by ? { by: this.by } : {}), ...(own ? { own: true as const } : {}) })
     return after
   }
 }
