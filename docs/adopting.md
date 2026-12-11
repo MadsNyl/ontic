@@ -85,18 +85,26 @@ checks what that world can decide and reports the rest:
 
 | Rule | Checked when |
 |---|---|
-| a row's own fields (kinds, ranges, enum values, states), `ordered`, `disjoint` | always |
+| a row's own fields (kinds, ranges, enum values, states), `ordered` | always |
 | a reference's target exists | the target entity is complete |
-| `unique`, `noOverlap` | their entity is complete |
+| `unique` | its entity is complete |
+| `noOverlap` | its entity, and every entity its key passes through, are complete |
+| `disjoint` | always: a violation it proves is reported; a row whose comparison an unloaded row prevents is reported as partially checked |
 | an invariant | its `over` entity is complete; whatever else it reads must be loaded too |
 
-`execute(..., { complete })` returns the skipped rules on a successful
-outcome (`outcome.skipped`), and `checkLedger(spec, store, { complete })`
-checks a world without running an action:
+A key that does not resolve (a missing reference, an empty field) never
+makes two rows collide, in a partial world or a whole one.
+
+`execute(..., { complete })` returns, on a successful outcome, the rules it
+skipped (`outcome.skipped`) and the rules it could check only in part
+(`outcome.partial`); `Interpreter.execute` returns both too, and
+`checkLedger(spec, store, { complete })` checks a world without running an
+action:
 
 ```ts
-const { violations, skipped } = checkLedger(spec, store, { complete: ["Member"] })
+const { violations, skipped, partial } = checkLedger(spec, store, { complete: ["Member"] })
 // skipped: [{ rule: "uniqueTitles", reason: "Recipe is not completely loaded" }, ...]
+// partial: [{ rule: "guestIsNotOwner", reason: "Booking b1: Person p9 is not loaded" }]
 ```
 
 `complete` is a promise about your world. An invariant over an entity is

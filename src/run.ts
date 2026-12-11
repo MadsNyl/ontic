@@ -28,6 +28,7 @@ import {
   type Violation
 } from "./interpreter.ts"
 import type { RefusalClass } from "./refusals.ts"
+import type { SkippedRule } from "./rules.ts"
 import type { Change, Store } from "./world.ts"
 
 export const ViolationSchema = Schema.Struct({
@@ -127,6 +128,10 @@ export interface Executed {
   readonly ran: ReadonlyArray<string>
   readonly outbox: ReadonlyArray<OutboxMessage>
   readonly now: number
+  /** With `complete`: the rules the ledger could not decide on the partly loaded world, and why. */
+  readonly skipped?: ReadonlyArray<SkippedRule>
+  /** With `complete`: rules checked where they could be, but not on every row. */
+  readonly partial?: ReadonlyArray<SkippedRule>
 }
 
 export interface ActionRequest {
@@ -146,7 +151,16 @@ export const execute = (
   Effect.flatMap(Clock.currentTimeMillis, (now) => {
     const outcome: Outcome = executeCore(o, store, { ...req, now }, options)
     return outcome.ok
-      ? Effect.succeed({ store: outcome.store, changes: outcome.changes, subject: outcome.subject, ran: outcome.ran, outbox: outcome.outbox, now })
+      ? Effect.succeed({
+        store: outcome.store,
+        changes: outcome.changes,
+        subject: outcome.subject,
+        ran: outcome.ran,
+        outbox: outcome.outbox,
+        now,
+        ...(outcome.skipped ? { skipped: outcome.skipped } : {}),
+        ...(outcome.partial ? { partial: outcome.partial } : {})
+      })
       : Effect.fail(classify(req.action, outcome.violations))
   })
 

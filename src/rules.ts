@@ -29,6 +29,41 @@ export interface SkippedRule {
 export interface LedgerScope {
   readonly complete: ReadonlySet<string>
   readonly skipped: Array<SkippedRule>
+  /** Rules checked where they could be, but not on every row: a row they need was not loaded. */
+  readonly partial: Array<SkippedRule>
+}
+
+/** The entities a path of references passes through from `entity` (the last step is a field and is not entered). */
+const pathEntities = (o: Ontology, entity: string, path: ReadonlyArray<string>): Array<string> => {
+  const out = [entity]
+  let at = entity
+  for (const step of path.slice(0, -1)) {
+    const field = o.entities[at]?.fields[step]
+    const target = field ? fieldInfo(field).target : undefined
+    if (!target) break
+    out.push(target)
+    at = target
+  }
+  return out
+}
+
+/** Follow a path on a partial world: the value, or `unknown` with the row that was not loaded. */
+const followKnown = (o: Ontology, view: WorldView, scope: LedgerScope, entity: string, row: AnyRow, path: ReadonlyArray<string>): { readonly value: unknown } | { readonly unknown: string } => {
+  let current: AnyRow | undefined = row
+  let at = entity
+  for (let i = 0; i < path.length; i++) {
+    const name = path[i]!
+    const value: unknown = name === "id" ? current!.id : current![name]
+    if (i === path.length - 1 || value === undefined || value === null) return { value }
+    const field = o.entities[at]?.fields[name]
+    const target = field ? fieldInfo(field).target : undefined
+    if (!target) return { value: undefined }
+    const next = view.get(target, value as string) as AnyRow | undefined
+    if (!next) return scope.complete.has(target) ? { value: undefined } : { unknown: `${target} ${String(value)} is not loaded` }
+    current = next
+    at = target
+  }
+  return { value: current?.id }
 }
 
 const skip = (scope: LedgerScope, rule: string, entity: string) => {
@@ -90,10 +125,15 @@ const inStates = (row: AnyRow, states: ReadonlyArray<string> | undefined) => !st
 export const checkConstraints = (o: Ontology, view: WorldView, scope?: LedgerScope): Array<Violation> => {
   const out: Array<Violation> = []
   for (const c of o.constraints) {
-    // Unique and no-overlap compare rows with each other: they need every row of the entity.
-    if (scope && (c.kind === "unique" || c.kind === "noOverlap") && !scope.complete.has(c.entity)) {
-      skip(scope, c.name, c.entity)
-      continue
+    // Unique and no-overlap compare rows with each other: they need every row of the entity, and no-overlap
+    // every row of each entity its key passes through.
+    if (scope && (c.kind === "unique" || c.kind === "noOverlap")) {
+      const needed = c.kind === "noOverlap" ? pathEntities(o, c.entity, c.key) : [c.entity]
+      const missing = needed.find((e) => !scope.complete.has(e))
+      if (missing) {
+        skip(scope, c.name, missing)
+        continue
+      }
     }
     const rows = (view.all(c.entity) as ReadonlyArray<AnyRow>).filter((r) => c.kind === "ordered" || inStates(r, c.whenStates))
     switch (c.kind) {
@@ -112,7 +152,10 @@ export const checkConstraints = (o: Ontology, view: WorldView, scope?: LedgerSco
       case "noOverlap": {
         const groups = new Map<string, Array<AnyRow>>()
         for (const row of rows) {
-          const key = String(view.follow(c.entity, row, c.key))
+          // A key that does not resolve (a missing reference, an empty field) is unknown: like NULL in SQL, it collides with nothing.
+          const resolved = view.follow(c.entity, row, c.key)
+          if (resolved === undefined || resolved === null) continue
+          const key = JSON.stringify(resolved)
           groups.set(key, [...(groups.get(key) ?? []), row])
         }
         for (const group of groups.values()) {
@@ -129,6 +172,21 @@ export const checkConstraints = (o: Ontology, view: WorldView, scope?: LedgerSco
       }
       case "disjoint": {
         for (const row of rows) {
+          if (scope) {
+            // On a partial world: a proven violation is reported; a comparison an unloaded row prevents is "partial".
+            const left = followKnown(o, view, scope, c.entity, row, c.left)
+            const right = followKnown(o, view, scope, c.entity, row, c.right)
+            if ("unknown" in left || "unknown" in right) {
+              const why = "unknown" in left ? left.unknown : (right as { unknown: string }).unknown
+              const seen = scope.partial.find((p) => p.rule === c.name)
+              if (!seen) scope.partial.push({ rule: c.name, reason: `${c.entity} ${row.id}: ${why}` })
+              continue
+            }
+            if (left.value !== undefined && left.value !== null && left.value === right.value) {
+              out.push({ layer: "constraint", rule: c.name, message: `${c.message} (${row.id})`, entity: c.entity, id: row.id })
+            }
+            continue
+          }
           const left = view.follow(c.entity, row, c.left)
           const right = view.follow(c.entity, row, c.right)
           if (left !== undefined && left === right) {
@@ -188,9 +246,9 @@ export const checkLedger = (
   o: Ontology,
   world: WorldView | { readonly tables: ReadonlyMap<string, ReadonlyMap<string, AnyRow>>; readonly seq: number },
   options: { readonly complete?: ReadonlyArray<string> } = {}
-): { readonly violations: ReadonlyArray<Violation>; readonly skipped: ReadonlyArray<SkippedRule> } => {
+): { readonly violations: ReadonlyArray<Violation>; readonly skipped: ReadonlyArray<SkippedRule>; readonly partial: ReadonlyArray<SkippedRule> } => {
   const view = "tables" in world ? viewOf(o, world) : world
-  const scope: LedgerScope | undefined = options.complete ? { complete: new Set(options.complete), skipped: [] } : undefined
+  const scope: LedgerScope | undefined = options.complete ? { complete: new Set(options.complete), skipped: [], partial: [] } : undefined
   const violations = [...checkShape(o, view, scope), ...checkConstraints(o, view, scope), ...checkInvariants(o, view, scope)]
-  return { violations, skipped: scope?.skipped ?? [] }
+  return { violations, skipped: scope?.skipped ?? [], partial: scope?.partial ?? [] }
 }

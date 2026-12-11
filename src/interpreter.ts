@@ -99,6 +99,8 @@ export type Outcome =
     readonly outbox: ReadonlyArray<OutboxMessage>
     /** With `complete`: the rules the ledger could not decide on the partly loaded world, and why. */
     readonly skipped?: ReadonlyArray<SkippedRule>
+    /** With `complete`: rules checked where they could be, but not on every row (a row they needed was not loaded). */
+    readonly partial?: ReadonlyArray<SkippedRule>
   }
   | { readonly ok: false; readonly violations: ReadonlyArray<Violation> }
 
@@ -342,13 +344,13 @@ export const execute = (o: Ontology, store: Store, req: Request, options: Interp
     }
   }
   const next = draft.store()
-  let skipped: ReadonlyArray<SkippedRule> | undefined
+  let scoped: { readonly skipped: ReadonlyArray<SkippedRule>; readonly partial: ReadonlyArray<SkippedRule> } | undefined
   if (!options.skipLedger) {
     const ledger = checkLedger(o, viewOf(o, next), options.complete ? { complete: options.complete } : {})
     if (ledger.violations.length > 0) return { ok: false, violations: ledger.violations }
-    if (options.complete) skipped = ledger.skipped
+    if (options.complete) scoped = { skipped: ledger.skipped, partial: ledger.partial }
   }
-  return { ok: true, store: next, changes: draft.changes, subject: subject?.id, ran, calls, outbox: draft.outbox, ...(skipped ? { skipped } : {}) }
+  return { ok: true, store: next, changes: draft.changes, subject: subject?.id, ran, calls, outbox: draft.outbox, ...(scoped ?? {}) }
 }
 
 const worldFor = (
