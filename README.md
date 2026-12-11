@@ -115,9 +115,19 @@ A full example with every layer, a v1 → v2 migration and the CLI is in [`examp
 
 Semantic versioning applies to the stable parts. Experimental parts may change in a minor release.
 
+## Planned for 0.2
+
+- List and JSON fields, with length rules.
+- Roles conditioned on the target row ("the author of this recipe").
+- Read rules ("guests see only published recipes").
+- Idempotent actions: a repeated request is a no-op instead of a refusal.
+- Prefixed entity tables, so applications can share a schema without their table names colliding.
+- From Rally: HTTP API generation, an agent toolkit (actions as `effect/ai` tools), UI bindings.
+
 ## Documentation
 
 - [Concepts](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/concepts.md): the layers, one by one.
+- [Adopting Ontic in an existing app](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/adopting.md): the spec's rules over your own tables, before your own writes.
 - [Semantics](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/semantics.md): how an action runs, the two gates, timers, the outbox.
 - [Effect integration](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/effect.md): Schemas, typed refusals, the `Interpreter` API, the engine as a service, clocks.
 - [Postgres engine and CLI](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/postgres.md): startup policy, storage names, the clock contract, `ontic.config.ts`.

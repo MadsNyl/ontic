@@ -50,6 +50,21 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 - Creation order is persisted (`created_seq`), so rows reload in the order they were created whatever their ids, and historical views use it.
 - `ontic/postgres` exports a supported list; a missing driver fails with `DriverMissing`.
 
+**From the first adoption** (an existing recipe app using the spec over its own tables)
+
+- State diagrams draw only real transitions: same-state edits as self-edges, actions without from-states from every state they can leave, states an effect may write labelled "(may write)".
+- The glossary export pluralises its headings, shows actions' roles and states, states' entities, and labels in every language.
+- Coverage cannot exceed 100%: moves through `writes` are `write:` items in the universe and in replays; `coverageReport` (new) gives covered, total, missing and observed-only items.
+- `ontic lint` asks for snapshots only once the spec is versioned (migrations configured or a snapshot recorded), or with `--strict` / `requireSnapshots`.
+- Refusals: `violations[].layer` has the same union type as `refusal`; `refused.as(Class)` returns the refusal as a typed instance; `refused.has(Class)` and `Refused.is(Class)`; `Id.make(entity, id)` brands a plain id.
+- `BuiltInRule` (new) names the interpreter's own rules; `docs/semantics.md` lists every layer and rule a violation can carry.
+- `ontic.config.ts`'s `explore` takes `maxStates`, `walks` and `length`; `ontic explore --max-states`.
+- `worldFromRows` (new) builds a world from an application's rows; `execute`'s `complete` option and `checkLedger` (new) check what a partly loaded world can decide and report what they skipped; a guide, `docs/adopting.md`.
+- `ontic migrate` warns when a PGlite directory has a `postmaster.pid` (another process may have it open) and goes ahead; the disposable dry run refuses it.
+- Adoption and the leftover-table check need CREATE on the database (they build a fresh install in a scratch schema); without it the error says so.
+
+**Planned for 0.2**: list and JSON fields with length rules; roles conditioned on the target row; read rules; idempotent actions (a no-op instead of a refusal); prefixed entity tables.
+
 **Breaking changes for users of the preview tarball**
 
 Databases made with the preview are brought to the new form at startup (or by `ontic migrate`), under the lock, in one transaction: unique indexes become deferred exclusion constraints named `<prefix>_<rule>`, no-overlap constraints are renamed and deferred, every entity table gets a `created_seq` column (existing rows keep NULL and load first) and the sequence `<prefix>_row_seq`, and the meta table records `lock_key`. Do not run preview and 0.1.0 engines on one database at the same time: the default lock key changed.
@@ -66,3 +81,6 @@ Databases made with the preview are brought to the new form at startup (or by `o
 - Adoption is refused when the adopted tables do not match a fresh install of the identified version; an adapter whose `forget` names `spec_version`, `spec_hash`, `now`, `seq`, `seed`, `lock_key` or `migration:*` is refused.
 - `ontic/migrations`' `upcastWorld` takes an `existed` predicate instead of `appliedAt`.
 - The CLI refuses unknown flags, missing or malformed values, extra arguments and invalid combinations (it used to ignore them); `runCli` no longer accepts `--config` (the `ontic` binary does).
+- `ViolationSchema.layer` is the literal union of layers (was `string`): a payload with another layer no longer decodes. `Refused.refusal` returns the schema's type.
+- `toMermaid` and `toGlossaryMarkdown` produce different text (see above); coverage items for state changes made through `writes` are `write:<action>:<entity>><state>`, no longer `move:`.
+- `ontic lint` no longer fails for a missing snapshot when the spec is not versioned (use `--strict` to keep the old behaviour).
