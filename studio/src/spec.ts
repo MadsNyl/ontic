@@ -185,8 +185,8 @@ export const index = (id: string, json: SpecJson): Spec => {
 }
 
 /**
- * The fixtures the studio can show: whatever JSON is in fixtures/. Only the
- * library example is committed; Snaddr and Rally are generated locally.
+ * The fixtures the studio can show: whatever JSON is in fixtures/. None are
+ * committed; scripts/fixtures.ts writes them locally.
  */
 const files = import.meta.glob<{ default: unknown }>("../fixtures/*.json")
 const ORDER = ["snaddr", "library", "rally"]

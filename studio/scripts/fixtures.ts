@@ -9,8 +9,8 @@
  * - `traces`: every scenario played step by step, with the rows each step
  *   created or moved and the rule that refused it.
  *
- * Only library.json is committed; Snaddr and Rally are private, so their
- * fixtures are gitignored and generated here from local checkouts.
+ * No fixture is committed: each is generated here, the library example from
+ * this repository and other specs from local checkouts (gitignored).
  *
  * Run from studio/ after `pnpm build` at the repository root:
  *

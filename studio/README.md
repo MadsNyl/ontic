@@ -11,9 +11,9 @@ cd studio && pnpm fixtures    # writes fixtures/*.json
 pnpm dev                      # http://127.0.0.1:5179
 ```
 
-Only `fixtures/library.json` (the public example) is committed. Set `SNADDR=` or
-`RALLY=` to a local checkout to generate those fixtures. They are gitignored, and
-the studio lists whatever JSON is in `fixtures/`.
+No fixtures are committed: `pnpm fixtures` writes the library example's, and
+`SNADDR=` or `RALLY=` pointed at a local checkout adds those. `fixtures/*.json` is
+gitignored, and the studio lists whatever JSON is in `fixtures/`.
 
 ## Levels
 

@@ -293,7 +293,7 @@ export const App = Html.component({
   view: (h, model) => {
     const spec = model.ready ? specOf(model.spec) : undefined
     return h.div.class("studio", model.portrait && "portrait").children(
-      spec ? canvas(h, model, spec) : h.div.class("loading").children(model.error ? `Could not load ${model.spec}: ${model.error}` : ""),
+      spec ? canvas(h, model, spec) : h.div.class("loading").children(fixtureIds.length === 0 ? "No specs yet: run `pnpm fixtures` in studio/ to write fixtures/*.json." : model.error ? `Could not load ${model.spec}: ${model.error}` : ""),
       spec ? chrome(h, model, spec) : null,
       model.tip ? tipView(h, model.tip) : null
     )
