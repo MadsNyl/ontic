@@ -15,7 +15,7 @@ import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdtempSync, readdirSync } from "node:fs"
+import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -247,5 +247,18 @@ describe.skipIf(!TEST_URL)("--dry-run --disposable on Postgres", () => {
         if (copy) await query(admin(), `DROP DATABASE IF EXISTS ${quoted(copy)}`)
       }
     })
+  })
+})
+
+describe("migrate on a PGlite directory that may be open (decision after review)", () => {
+  it("warns when it has a postmaster.pid, and goes ahead", async () => {
+    const dir = copyOfV1()
+    writeFileSync(join(dir, "postmaster.pid"), "-42\n")
+    const dry = await ontic(["migrate", "--dry-run", "--db", dir])
+    expect(dry.out).toMatch(/another process may have this database open; stop it first/)
+    expect(dry.out).toMatch(/rolled back/)
+    expect(dry.ok).toBe(true)
+    const closed = copyOfV1()
+    expect((await ontic(["migrate", "--dry-run", "--db", closed])).out).not.toMatch(/another process may have/)
   })
 })

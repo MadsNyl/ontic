@@ -130,6 +130,11 @@ export const runMigrate = async (
       return false
     }
     console.log(`Database: PGlite at ${target.dir} (${target.from})`)
+    // The disposable copy refuses an open directory (below); the dry run and the apply go ahead, warned:
+    // a postmaster.pid is also what a process that ended without closing PGlite leaves behind.
+    if (!options.disposable && existsSync(join(target.dir, "postmaster.pid"))) {
+      console.log(`Warning: ${target.dir} has a postmaster.pid: another process may have this database open; stop it first. (A process that ended without closing PGlite leaves the file behind too; remove it only when nothing has the directory open.)`)
+    }
   } else {
     let parsed: URL
     try {

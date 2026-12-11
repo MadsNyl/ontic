@@ -144,4 +144,9 @@ export default defineConfig({
 | `ontic dump --seed s --steps f --out o` | play steps and write the world as JSON (fixtures) |
 | `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (the URL variable, else the PGlite directory) to this version |
 
-The commands exit non-zero on any error.
+The commands exit non-zero on any error, and check every argument before they
+open a database. `ontic migrate` uses `--db` when given, else the URL
+variable, else the config's PGlite directory, and says which. On a PGlite
+directory with a `postmaster.pid` (another process may have it open) the
+dry run and the apply go ahead with a warning: stop that process first. The
+disposable dry run refuses such a directory, since it copies the files.
