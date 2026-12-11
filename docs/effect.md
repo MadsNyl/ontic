@@ -76,7 +76,10 @@ const program = Effect.gen(function*() {
 ## Clocks
 
 With `clock: "wall"` (the default) the engine's time is Effect's `Clock`,
-never earlier than what it has stored. `TestClock.adjust` moves it in tests.
+never earlier than what it has stored. In tests, provide a `Clock` whose time
+you set and whose `sleep` is the live one (`Clock.Clock.defaultValue().sleep`):
+`TestClock` also freezes the timers a Postgres driver relies on, so it works
+on PGlite but hangs on Postgres.
 With `clock: "virtual"` the time is stored in the database and moves only
 with `engine.advance`: for demos, time travel and tests that replay a story.
 The timer contract of each is in [Postgres](postgres.md#clocks-and-timers).

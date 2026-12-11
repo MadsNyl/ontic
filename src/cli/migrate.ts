@@ -37,18 +37,20 @@ export const runMigrate = async (
   const runOn = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>, layer: Layer.Layer<SqlClient.SqlClient, SqlError.SqlError>) =>
     Effect.runPromise(effect.pipe(storage, Effect.provide(layer), Effect.orDie) as Effect.Effect<A>)
 
+  // A database already at this version has nothing to migrate: said, and not a failure.
+  const upToDate = (message: string | undefined) => message !== undefined && /already at v\d+$/.test(message)
   const dryRun = Effect.map(dryRunMigration(spec, history, migrationOptions), (r) => ({
-    text: [
+    text: upToDate(r.error) ? r.error! : [
       ...(r.plan ? [formatPlan(r.plan)] : []),
       r.applied
         ? `\nApplied in a transaction that was then rolled back: the structural SQL, the data step and the readback all succeed on this data.`
         : `\nThe migration would not apply: ${r.error ?? "unknown error"}`
     ].join("\n"),
-    ok: r.applied
+    ok: r.applied || upToDate(r.error)
   }))
   const apply = applyMigration(spec, history, migrationOptions).pipe(
     Effect.map((plan) => ({ text: formatPlan(plan), ok: true })),
-    Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: false }))
+    Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: upToDate(e.message) }))
   )
 
   const urlEnv = config.database?.urlEnv ?? "DATABASE_URL"
