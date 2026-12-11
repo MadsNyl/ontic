@@ -35,7 +35,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { appendFileSync } from "node:fs"
-import { catalogOf, DbLive, freshCatalogOf, historyOf, resetSchema } from "./support.ts"
+import { catalogOf, DbLive, freshCatalogOf, historyOf, probeVersionedChecks, resetSchema } from "./support.ts"
 
 const CASES = Number(process.env["ONTIC_MATRIX_CASES"] ?? (process.env["ONTIC_TEST_DATABASE_URL"] ? 30 : 60))
 const debug = (line: string) => {
@@ -73,7 +73,8 @@ interface Shape {
 }
 
 const field = (k: Kind) => (k === "int" ? f.int() : k === "intOpt" ? f.int().opt() : k === "text" ? f.text() : f.text().opt())
-const value = (k: Kind) => (k === "int" || k === "intOpt" ? 1 : "x")
+// Text values are numeric strings, so a later int ↔ text conversion of `k` stays valid.
+const value = (k: Kind) => (k === "int" || k === "intOpt" ? 1 : "1")
 const required = (fields: Readonly<Record<string, Kind>>) => Object.fromEntries(Object.entries(fields).filter(([, k]) => k === "int" || k === "text").map(([n, k]) => [n, value(k)]))
 const DAY = 86_400_000
 const NOW = 10 * DAY
@@ -181,6 +182,18 @@ const evolve = (random: () => number, s: Shape, step: number): Step => {
       log[`q${step}`] = "int"
       logBackfill[`q${step}`] = (l) => (l[`r${step}`] as number | undefined) ?? -1
     }
+  }
+  // How many log rows there were (the rows that existed at this step, whatever is written later).
+  if (random() < 0.2) {
+    log[`k${step}`] = "intOpt"
+    logBackfill[`k${step}`] = (_l, w) => w.all(logName).length
+  }
+  // Into another append-only row in the same step: Mark reads a log field this step fills, and sees it unfilled.
+  const filledNow = Object.keys(logBackfill)
+  if (filledNow.length && random() < 0.3) {
+    const via = filledNow[Math.floor(random() * filledNow.length)]!
+    mark[`y${step}`] = "intOpt"
+    markBackfill[`y${step}`] = (mk, w) => w.follow("Mark", mk, ["log", via])
   }
   // Into another append-only row: a log field an earlier step backfilled, read through Mark.log.
   const earlier = Object.keys(s.log).filter((k) => /^[mrhq]\d$/.test(k))
@@ -291,13 +304,28 @@ const outcome = (engine: Engine) =>
   })
 
 /** Why a refusal is expected, from what the chain generated; undefined when nothing explains it. */
+/**
+ * Why a refusal is expected: the version and the rule (or timer, or repair) it
+ * names must be one the generated chain has, and the data must break it as
+ * stated (an invariant `c below limit` names values at or over the limit).
+ * Undefined when nothing explains it.
+ */
 const explain = (message: string, direct: boolean, chain: { readonly e2: Step; readonly e3: Step }): string | undefined => {
   const v2 = chain.e2.next
-  const rules = [chain.e2, chain.e3].some((e) => e.next.invariant !== undefined || e.next.unique !== undefined)
-  if (direct && /timers would already have fired/.test(message) && v2.timers.length) return "v2 timers"
-  if (direct && /invariants only its own code can check/.test(message) && v2.invariant) return "v2 invariant"
-  if (direct && /repairs data with actions of v2/.test(message) && chain.e2.repairs) return "v2 repair"
-  if (/breaks \d+ rule\(s\)|leaves data v\d does not allow/.test(message) && rules) return "a generated rule the data breaks"
+  if (direct) {
+    const timer = /Under v2 timers would already have fired/.test(message) ? v2.timers.find((t) => message.includes(`${t.name} on ${v2.itemName} `)) : undefined
+    if (timer) return `v2 timer ${timer.name}`
+    if (v2.invariant && message.includes(`v2 has invariants only its own code can check (${v2.invariant.name} over`)) return `v2 invariant ${v2.invariant.name} (stepwise)`
+    if (chain.e2.repairs && message.includes("Migration v1→v2 repairs data with actions of v2")) return "v2 repair"
+  }
+  const at = /breaks \d+ rule\(s\) of v(\d)|leaves data v(\d) does not allow/.exec(message)
+  if (!at) return undefined
+  const version = Number(at[1] ?? at[2])
+  const spec = version === 2 ? chain.e2.next : version === 3 ? chain.e3.next : undefined
+  if (!spec) return undefined
+  const values = [...message.matchAll(/c is (\d+)/g)].map((m) => Number(m[1]))
+  if (spec.invariant && (message.includes(`invariant ${spec.invariant.name} `) || (values.length && values.every((c) => c >= spec.invariant!.limit)))) return `v${version} invariant ${spec.invariant.name}`
+  if (spec.unique && message.includes("c is taken")) return `v${version} unique ${spec.unique}`
   return undefined
 }
 
@@ -305,7 +333,7 @@ describe("S1: the upgrade matrix", () => {
   it.layer(DbLive, { timeout: 900_000 })((it) => {
     it.effect(`direct upgrades equal stepwise upgrades; refusals are explained; catalogs match fresh installs; mixed cohorts equal materialised ones (${CASES} seeded cases)`, () =>
       Effect.gen(function*() {
-        const stats = { direct: 0, stepwiseOnly: 0, refusedBoth: 0, timerFirings: 0, swaps: 0, conversions: 0, repairs: 0, intoAppendOnly: 0, mixed: 0, reasons: {} as Record<string, number> }
+        const stats = { direct: 0, stepwiseOnly: 0, refusedBoth: 0, timerFirings: 0, swaps: 0, conversions: 0, repairs: 0, intoAppendOnly: 0, sameStep: 0, cohortCounts: 0, mixed: 0, mixedBothCohorts: 0, reasons: {} as Record<string, number> }
         const count = (reason: string) => (stats.reasons[reason] = (stats.reasons[reason] ?? 0) + 1)
         for (let n = 0; n < CASES; n++) {
           const random = prng(1000 + n)
@@ -334,6 +362,8 @@ describe("S1: the upgrade matrix", () => {
           if ([e2, e3].some((e) => e.m.backfill?.[e.next.itemName]?.["k"])) stats.conversions++
           if (e2.repairs || e3.repairs) stats.repairs++
           if (e3.m.backfill?.["Mark"]) stats.intoAppendOnly++
+          if ([e2, e3].some((e) => Object.keys(e.next.mark).some((k) => k.startsWith("y")) && e.m.backfill?.["Mark"])) stats.sameStep++
+          if ([e2, e3].some((e) => Object.keys(e.next.log).some((k) => k === `k${e.next.version}`))) stats.cohortCounts++
 
           yield* install(specs[0]!)
           const one = yield* Effect.exit(start(specs[2]!))
@@ -347,6 +377,7 @@ describe("S1: the upgrade matrix", () => {
             const direct = yield* outcome(yield* start(specs[2]!))
             expect(direct, label).toEqual(stepwise)
             expect(direct.catalog, `${label}\ncatalog parity`).toEqual(yield* freshCatalogOf(specs[2]!))
+            expect(yield* probeVersionedChecks, `${label}\nversioned checks`).toEqual([])
             stats.timerFirings += direct.outbox.length
           } else {
             const reason = explain(String(one.cause), true, { e2, e3 })
@@ -369,16 +400,34 @@ describe("S1: the upgrade matrix", () => {
           // world the same v2 world gives when every row is written at v2.
           if (mixedWrites) {
             yield* install(specs[0]!)
+            const v1Logs = buildSeed(specs[0]!, seed).store.tables.get("Log")?.size ?? 0
             const atTwo = yield* Effect.exit(start(specs[1]!))
             if (Exit.isSuccess(atTwo)) {
-              for (const action of ["mkItem", "mkLog", "mkItem"]) yield* Effect.exit(atTwo.value.run({ action, actor: { role: "System" } }))
+              // Append-only rows never change: as read before the v2 engine writes, so after.
+              const appendOnlyRows = (st: Store) => new Map([e2.next.logName, "Mark"].flatMap((e) => [...(st.tables.get(e)?.values() ?? [])].map((r) => [r.id, JSON.stringify(r)] as const)))
+              const before = appendOnlyRows((yield* atTwo.value.snapshot).store)
+              const wrote: Array<string> = []
+              for (const action of ["mkItem", "mkLog", "mkItem"]) {
+                const r = yield* Effect.exit(atTwo.value.run({ action, actor: { role: "System" } }))
+                if (Exit.isSuccess(r) && r.value.outcome.ok) wrote.push(action)
+              }
               const { store, now } = yield* atTwo.value.snapshot
+              const after = appendOnlyRows(store)
+              for (const [id, row] of before) expect(after.get(id), `${label}\n${id} changed when other rows were written`).toBe(row)
               const mixed = yield* Effect.exit(start(specs[2]!))
               yield* install(specs[1]!, store, now)
               const materialised = yield* Effect.exit(start(specs[2]!))
-              expect(Exit.isSuccess(mixed), `${label}\nmixed: ${Exit.isFailure(mixed) ? String(mixed.cause) : ""}`).toBe(Exit.isSuccess(materialised))
+              expect(Exit.isSuccess(mixed), `${label}\nmixed: ${Exit.isFailure(mixed) ? String(mixed.cause) : ""}\nmaterialised: ${Exit.isFailure(materialised) ? String(materialised.cause) : ""}`).toBe(Exit.isSuccess(materialised))
+              if (Exit.isFailure(mixed) && Exit.isFailure(materialised)) {
+                // Both refused, for the same, explained reason.
+                const why = explain(String(mixed.cause), false, { e2, e3 })
+                expect(why, `${label}\nunexplained mixed refusal: ${String(mixed.cause)}`).toBeDefined()
+                expect(explain(String(materialised.cause), false, { e2, e3 }), `${label}\nmixed and materialised refused differently`).toBe(why)
+              }
               if (Exit.isSuccess(mixed) && Exit.isSuccess(materialised)) {
                 stats.mixed++
+                // Both cohorts are there: v1 log rows from the seed, a v2 log row the v2 engine wrote.
+                if (v1Logs > 0 && wrote.includes("mkLog")) stats.mixedBothCohorts++
                 const fromMaterialised = yield* worldOfEngine(materialised.value)
                 // Re-run the mixed path (the materialised install replaced its database).
                 yield* install(specs[0]!)
@@ -387,6 +436,7 @@ describe("S1: the upgrade matrix", () => {
                 const fromMixed = yield* worldOfEngine(yield* start(specs[2]!))
                 expect(fromMixed, `${label}\nmixed cohorts`).toEqual(fromMaterialised)
                 expect(yield* catalogOf, `${label}\ncatalog parity (mixed)`).toEqual(yield* freshCatalogOf(specs[2]!))
+                expect(yield* probeVersionedChecks, `${label}\nversioned checks (mixed)`).toEqual([])
               }
             }
           }
@@ -395,6 +445,7 @@ describe("S1: the upgrade matrix", () => {
         expect(stats.direct).toBeGreaterThan(CASES / 5)
         expect(stats.timerFirings).toBeGreaterThan(0)
         expect(stats.mixed).toBeGreaterThan(0)
+        expect(stats.mixedBothCohorts).toBeGreaterThan(0)
         debug(`upgrade matrix: ${CASES} cases: ${JSON.stringify(stats)}`)
       }), 900_000)
   })

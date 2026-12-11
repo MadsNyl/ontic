@@ -7,7 +7,7 @@ import { builders, entity, f, migration, type Ontology, type Seed, makeEngine } 
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Exit } from "effect"
 import { SqlClient } from "effect/sql"
-import { DbLive, historyOf, installShop, metaOf, shop, shopEntities } from "./support.ts"
+import { DbLive, expectCatalogParity, historyOf, installShop, installV1, library, libraryHistory, metaOf, shop, shopEntities, v1World } from "./support.ts"
 
 const start = (o: Ontology, h: ReturnType<typeof historyOf>) => makeEngine(o, { clock: "virtual", seed: "start", history: h })
 const rowsOfEntity = (engine: Effect.Success<ReturnType<typeof makeEngine>>, e: string) => Effect.map(engine.snapshot, ({ store }) => [...store.tables.get(e)!.values()])
@@ -111,5 +111,29 @@ describe("QA round 6: the startup migration owns its transaction too (F143)", ()
         yield* start(s2, h)
         expect((yield* metaOf).get("spec_version")).toBe("2")
       }))
+  })
+})
+
+describe("QA round 6: the library's real v1 → v2 on its v1 world", () => {
+  it.layer(DbLive, { timeout: 300_000 })((it) => {
+    // Rally ran this on every committed v1 fixture; the library has one, plus the same world a day
+    // past its loans' due dates (the migration then fires timers and writes new append-only fines).
+    for (const [name, late] of [["v1-world", false], ["v1-world, loans overdue", true]] as const) {
+      it.effect(`${name}: migrates, keeps every row, has a fresh install's catalog and binding checks`, () =>
+        Effect.gen(function*() {
+          const world = v1World()
+          yield* installV1(world, late ? { now: world.now + 20 * 86_400_000 } : {})
+          const engine = yield* makeEngine(library, { clock: "virtual", history: libraryHistory })
+          expect((yield* metaOf).get("spec_version")).toBe("2")
+          const { store } = yield* engine.snapshot
+          for (const [entity, rows] of Object.entries(world.tables)) {
+            const now = store.tables.get(entity)
+            expect([...(now?.keys() ?? [])].sort(), `${name}: ${entity}`).toEqual(expect.arrayContaining(rows.map((r) => r.id).sort()))
+          }
+          if (late) expect(store.tables.get("Fine")!.size).toBeGreaterThan(world.tables["Fine"]!.length)
+          const { migrated, fresh } = yield* expectCatalogParity(library)
+          expect(migrated).toEqual(fresh)
+        }))
+    }
   })
 })

@@ -96,6 +96,7 @@ describe("S2: the outbox model", () => {
           const script = prng(7000 + n)
           yield* resetSchema
           const calls: Array<Call> = []
+          const active = new Set<string>()
           let workers = 0
           const handler = (worker: string, workerVersion: number, healthy: boolean) => (m: DeliveryMessage) => {
             const call: Call = { id: m.id, label: String(m.payload), writer: m.specVersion, worker, workerVersion, attempt: m.attempt }
@@ -105,10 +106,14 @@ describe("S2: the outbox model", () => {
               call.done = "failed"
               throw new Error(`thrown for ${call.label}`)
             }
-            return Effect.sleep(does === "timeout" ? 120 : (m.id * 7 + m.attempt) % 10).pipe(
+            // Active from the moment the handler's effect runs until it ends, however it ends (a finalizer).
+            const key = `${worker}:${m.id}:${m.attempt}`
+            return Effect.sync(() => active.add(key)).pipe(
+              Effect.andThen(Effect.sleep(does === "timeout" ? 120 : (m.id * 7 + m.attempt) % 10)),
               Effect.andThen(does === "fail" ? Effect.fail(`refused ${call.label}`) : Effect.void),
               Effect.tap(() => Effect.sync(() => (call.done = "ok"))),
-              Effect.tapError(() => Effect.sync(() => (call.done = "failed")))
+              Effect.tapError(() => Effect.sync(() => (call.done = "failed"))),
+              Effect.ensuring(Effect.sync(() => active.delete(key)))
             )
           }
           const engines: Array<{ readonly name: string; readonly version: number; readonly scope: Scope.Closeable; readonly engine: Effect.Success<ReturnType<typeof makeEngine>> }> = []
@@ -130,12 +135,13 @@ describe("S2: the outbox model", () => {
               engines.push(started)
               return started
             })
-          const inFlight = (worker: string) => calls.some((c) => c.worker === worker && c.done === undefined)
+          const inFlight = (worker: string) => [...active].some((k) => k.startsWith(`${worker}:`))
           yield* start(1)
           for (const statement of WATCH) yield* sql.unsafe(statement)
           yield* start(1)
 
-          const committed = new Set<string>()
+          // Each committed message, with the version of the engine whose commit wrote it.
+          const committed = new Map<string, number>()
           const rolledBack = new Set<string>()
           for (let step = 0; step < STEPS; step++) {
             const roll = script()
@@ -147,13 +153,13 @@ describe("S2: the outbox model", () => {
               dbVersion = 2
               const r = yield* Effect.exit(v2.engine.run({ action: "say", actor: { role: "System" }, input: { label } }))
               if (Exit.isSuccess(r) && r.value.outcome.ok) {
-                committed.add(label)
+                committed.set(label, 2)
                 if (engines.some((e) => e.version === 1)) totals.v2SentWithV1Workers++
               }
             } else if (roll < 0.45) {
               const r = yield* Effect.exit(pick.engine.run({ action: "say", actor: { role: "System" }, input: { label } }))
               if (Exit.isSuccess(r) && r.value.outcome.ok) {
-                committed.add(label)
+                committed.set(label, pick.version)
                 if (pick.version === 2 && engines.some((e) => e.version === 1)) totals.v2SentWithV1Workers++
               } else totals.refused++ // a v1 engine after the upgrade
             } else if (roll < 0.6) {
@@ -181,7 +187,7 @@ describe("S2: the outbox model", () => {
           // Settle: stop the chaos. A crashed worker leaves claims behind (token, lease not yet over); one
           // healthy worker of the latest version recovers everything by itself: no flush, no claim cleared.
           for (const e of engines.splice(0)) yield* Scope.close(e.scope, Exit.void)
-          const crashed = yield* sql.unsafe(`UPDATE ontic_outbox SET claim_token = 'crashed', claimed_until = now() + interval '400 milliseconds' WHERE id IN (SELECT id FROM ontic_outbox WHERE delivered_at IS NULL AND dead_at IS NULL ORDER BY id LIMIT 2) RETURNING id`).unprepared
+          const crashed = (yield* sql.unsafe<{ id: string }>(`UPDATE ontic_outbox SET claim_token = 'crashed', claimed_until = now() + interval '400 milliseconds' WHERE id IN (SELECT id FROM ontic_outbox WHERE delivered_at IS NULL AND dead_at IS NULL ORDER BY id LIMIT 2) RETURNING id`).unprepared).map((r) => Number(r.id))
           totals.crashedClaims += crashed.length
           const last = yield* start(dbVersion, true)
           let pending = Number.POSITIVE_INFINITY
@@ -198,7 +204,15 @@ describe("S2: the outbox model", () => {
 
           expect(violations, context).toEqual([])
           expect(pending, `${context}: still pending after the healthy worker had 10 s`).toBe(0)
-          expect(rows.map((r) => r.label).sort(), context).toEqual([...committed].sort())
+          expect(rows.map((r) => r.label).sort(), context).toEqual([...committed.keys()].sort())
+          // Stamps: the row and every handler call say the version whose commit wrote the message.
+          for (const r of rows) expect(Number(r.v), `${context}: ${r.label}'s row stamp`).toBe(committed.get(r.label))
+          for (const c of calls) expect(c.writer, `${context}: ${c.label}'s stamp as the handler got it`).toBe(committed.get(c.label))
+          // The claims a crashed worker left: the healthy worker took each over once its lease ran out, and delivered it.
+          for (const id of crashed) {
+            expect(rows.find((r) => Number(r.id) === id)?.delivered, `${context}: crashed claim ${id} not recovered`).toBe(true)
+            expect(calls.some((c) => c.id === id && c.worker === last.name && c.done === "ok"), `${context}: crashed claim ${id} not delivered by the recovering worker`).toBe(true)
+          }
           const claims = new Set<string>()
           for (const c of calls) {
             expect(c.workerVersion, `${context}: ${c.label} (written by v${c.writer}) handed to a v${c.workerVersion} worker`).toBeGreaterThanOrEqual(c.writer)

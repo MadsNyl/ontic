@@ -5,7 +5,8 @@
  * the library example does not make (type changes, entity renames, chains).
  */
 // @effect-diagnostics anyUnknownInErrorContext:off
-import { Effect, Layer } from "effect"
+import { expect } from "@effect/vitest"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { readFileSync } from "node:fs"
 import { type AnyRow, buildSeed, entity, f, type Ontology, type Seed, snapshot, type SpecSnapshot, type Store } from "../src/index.ts"
@@ -198,16 +199,25 @@ export const catalogOf = Effect.gen(function*() {
     `SELECT c.relname AS t, g.tgname AS name, pg_get_triggerdef(g.oid) AS def
      FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${app} AND NOT g.tgisinternal`
   )
+  // A guard is only read away when it binds rows of the version the database is at (its threshold is not
+  // above it); a guard that would leave current rows unchecked stays in the text, and parity fails.
+  const stamped = (yield* q<{ value: string }>(`SELECT value FROM ${N.meta} WHERE key = 'spec_version'`).pipe(Effect.orElseSucceed(() => [])))[0]?.value
+  const version = stamped === undefined ? Number.POSITIVE_INFINITY : Number(stamped)
+  const binding = (def: string) => {
+    const n = /^CHECK \(\(\(spec_version < (\d+)\) OR /.exec(def)?.[1]
+    return n !== undefined && Number(n) <= version
+  }
   const versioned = /^CHECK \(\(\(spec_version < \d+\) OR \((.*) IS NOT NULL\)\)\)$/
+  const isVersioned = (def: string) => versioned.test(def) && binding(def)
   const required = new Set(constraints.flatMap((k) => {
     const m = versioned.exec(k.def)
-    return m ? [`${k.t}.${m[1]!.replace(/^"(.*)"$/, "$1")}`] : []
+    return m && binding(k.def) ? [`${k.t}.${m[1]!.replace(/^"(.*)"$/, "$1")}`] : []
   }))
-  const unguard = (def: string) => def.replace(/^CHECK \(\(\(spec_version < \d+\) OR (.*)\)\)$/, "CHECK ($1)")
+  const unguard = (def: string) => (binding(def) ? def.replace(/^CHECK \(\(\(spec_version < \d+\) OR (.*)\)\)$/, "CHECK ($1)") : def)
   const sorted = (xs: ReadonlyArray<string>) => [...xs].sort()
   return {
     columns: sorted(columns.map((c) => `${c.t}.${c.c} ${c.type}${c.nn || required.has(`${c.t}.${c.c}`) ? " NOT NULL" : ""}${c.def ? ` DEFAULT ${c.def}` : ""}`)),
-    constraints: sorted(constraints.filter((k) => !versioned.test(k.def)).map((k) => `${k.t} ${k.name} ${k.type} ${unguard(k.def)}`)),
+    constraints: sorted(constraints.filter((k) => !isVersioned(k.def)).map((k) => `${k.t} ${k.name} ${k.type} ${unguard(k.def)}`)),
     indexes: sorted(indexes.map((i) => `${i.t} ${i.name} ${i.def.replace(/ ON \w+\./, " ON ")}`)),
     triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${g.def.replace(/ ON \w+\./, " ON ").replace(/FUNCTION \w+\./, "FUNCTION ")}`))
   }
@@ -229,10 +239,55 @@ export const freshCatalogOf = (o: Ontology) =>
     }))
   })
 
-/** The database's application schema next to a fresh install of `o` (see catalogOf). */
+/**
+ * Probe every versioned NOT NULL check with a real insert: a row of the
+ * current version without the column (a copy of a stored row, in a
+ * transaction rolled back) must be refused by that check. Returns what was
+ * not refused, or refused for another reason.
+ */
+export const probeVersionedChecks = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const q = <A extends object>(text: string, params: ReadonlyArray<unknown> = []) => sql.unsafe<A>(text, params).unprepared
+  const version = Number((yield* q<{ value: string }>(`SELECT value FROM ${N.meta} WHERE key = 'spec_version'`))[0]?.value)
+  const checks = yield* q<{ t: string; name: string; def: string }>(
+    `SELECT c.relname AS t, k.conname AS name, pg_get_constraintdef(k.oid) AS def FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = current_schema() AND k.contype = 'c'`
+  )
+  const problems: Array<string> = []
+  // Every column some versioned check requires, by table: the probe row fills all but the probed one.
+  const guarded = new Map<string, Set<string>>()
+  for (const k of checks) {
+    const m = /^CHECK \(\(\(spec_version < \d+\) OR \((.*) IS NOT NULL\)\)\)$/.exec(k.def)
+    if (m) guarded.set(k.t, (guarded.get(k.t) ?? new Set()).add(m[1]!.replace(/^"(.*)"$/, "$1")))
+  }
+  const placeholder = (type: string) => (type === "integer" ? "0" : type === "boolean" ? "false" : type.startsWith("timestamp") ? "now()" : "'probe'")
+  for (const k of checks) {
+    const m = /^CHECK \(\(\(spec_version < (\d+)\) OR \((.*) IS NOT NULL\)\)\)$/.exec(k.def)
+    if (!m) continue
+    const column = m[2]!.replace(/^"(.*)"$/, "$1")
+    if (Number(m[1]) > version) problems.push(`${k.t}.${column}: ${k.name} only binds rows from v${m[1]}, the database is at v${version}`)
+    if (!(yield* q(`SELECT 1 FROM ${k.t} LIMIT 1`)).length) continue
+    const described = yield* q<{ c: string; type: string }>(`SELECT column_name AS c, data_type AS type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`, [k.t])
+    const columns = described.map((r) => r.c)
+    const select = described.map(({ c, type }) =>
+      c === "id" ? `'probe-' || id` : c === "spec_version" ? String(version) : c === column ? "NULL" : guarded.get(k.t)?.has(c) ? `COALESCE("${c}", ${placeholder(type)})` : `"${c}"`
+    ).join(", ")
+    const exit = yield* Effect.exit(sql.withTransaction(
+      sql.unsafe(`INSERT INTO ${k.t} (${columns.map((c) => `"${c}"`).join(", ")}) SELECT ${select} FROM ${k.t} LIMIT 1`).pipe(Effect.andThen(Effect.fail("accepted" as const)))
+    ))
+    const squashed = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+    const why = squashed === undefined ? "accepted" : squashed instanceof Error ? squashed.message + JSON.stringify(squashed) : String(squashed)
+    if (why === "accepted") problems.push(`${k.t}.${column}: a v${version} row without it was accepted`)
+    else if (!why.includes(k.name)) problems.push(`${k.t}.${column}: the probe was refused for another reason: ${why.slice(0, 200)}`)
+  }
+  return problems
+})
+
+/** The database's application schema next to a fresh install of `o` (see catalogOf); its versioned checks must bind. */
 export const expectCatalogParity = (o: Ontology) =>
   Effect.gen(function*() {
     const migrated = yield* catalogOf
     const fresh = yield* freshCatalogOf(o)
+    expect(yield* probeVersionedChecks).toEqual([])
     return { migrated, fresh }
   })
