@@ -19,6 +19,10 @@ export interface Catalog {
 
 const VERSIONED = /^CHECK \(\(\(spec_version < (\d+)\) OR \((.*) IS NOT NULL\)\)\)$/
 
+/** When a trigger fires (pg_trigger.tgenabled): Ontic's fire in ordinary sessions only, mode O. */
+const firing = (mode: string) =>
+  mode === "O" ? "enabled" : mode === "D" ? "disabled" : mode === "R" ? "enabled on replicas only" : mode === "A" ? "enabled always" : `firing mode ${mode}`
+
 /**
  * The catalog of `tables` in the current schema. Versioned checks on
  * append-only tables (`spec_version < N OR …`, from migrations) are read as
@@ -77,7 +81,7 @@ export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly ver
       )),
       constraints: sorted(constraints.filter((k) => !(VERSIONED.test(k.def) && binding(k.def))).map((k) => `${k.t} ${k.name} ${k.type} ${unguard(k.def)}`)),
       indexes: sorted(indexes.map((i) => `${i.t} ${i.name} ${local(i.def)}`)),
-      triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${local(g.def)} (${g.enabled === "D" ? "disabled" : "enabled"}, function body ${g.body})`))
+      triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${local(g.def)} (${firing(g.enabled)}, function body ${g.body})`))
     } satisfies Catalog
   })
 

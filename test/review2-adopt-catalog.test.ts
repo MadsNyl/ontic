@@ -25,6 +25,17 @@ describe("what adoption compares (review 2, item 10)", () => {
         expect((yield* metaOf).get("spec_version")).toBeUndefined()
       }))
 
+    it.effect("an append-only trigger set to fire only on replicas, or always, is not adopted (review 3, item 3)", () =>
+      Effect.gen(function*() {
+        const sql = yield* SqlClient.SqlClient
+        for (const mode of ["REPLICA", "ALWAYS"]) {
+          yield* installV1(undefined, { unstamped: true })
+          yield* sql.unsafe(`ALTER TABLE fine ENABLE ${mode} TRIGGER fine_append_only`)
+          expect(failure(yield* adopt)).toMatch(/fine_append_only/)
+          expect((yield* metaOf).get("spec_version")).toBeUndefined()
+        }
+      }))
+
     it.effect("a trigger function whose body no longer refuses is not adopted", () =>
       Effect.gen(function*() {
         const sql = yield* SqlClient.SqlClient
