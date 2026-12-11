@@ -123,31 +123,78 @@ export const toShacl = (o: Ontology): string => {
   return out.join("\n")
 }
 
+const PLURAL: Record<string, string> = { entity: "Entities", concept: "Concepts", role: "Roles", state: "States", action: "Actions", attribute: "Attributes" }
+const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ")
+
+/**
+ * The glossary as Markdown, for people and coding agents: every term by kind,
+ * with its definition, broader term, synonyms and labels in every language;
+ * actions with the roles that may run them and their states; states with the
+ * entities that have them.
+ */
 export const toGlossaryMarkdown = (o: Ontology): string => {
   const lines = [`# ${o.name} glossary`, ``, `Generated from the ontology (layers 1 and 2). Do not edit; change the spec's glossary.`, ``]
+  const labels = (name: string) => Object.entries(o.glossary[name]?.labels ?? {}).map(([lang, label]) => `${lang}: ${label}`).join(", ")
+  const owners = (state: string) => Object.entries(o.entities).filter(([, e]) => e.states.includes(state)).map(([n]) => n).join(", ")
+  const moves = (name: string) => {
+    const a = o.actions[name]
+    if (!a) return ""
+    const from = a.creates ? "new" : a.from ? a.from.join(", ") : "any state"
+    const to = a.to ?? (a.creates ? (o.entities[a.entity]?.initial ?? "") : "")
+    return `${a.entity}: ${to ? `${from} → ${to}` : from}`
+  }
+  const roles = (name: string) => {
+    const a = o.actions[name]
+    return !a ? "" : a.internal ? "System (internal)" : a.by.join(", ")
+  }
   const kinds = ["entity", "concept", "role", "state", "action", "attribute"] as const
   for (const kind of kinds) {
     const terms = Object.entries(o.glossary).filter(([, t]) => t.kind === kind)
     if (!terms.length) continue
-    lines.push(`## ${kind[0]!.toUpperCase()}${kind.slice(1)}s`, ``, `| Term | Definition | Broader | Also called |`, `|---|---|---|---|`)
-    for (const [name, t] of terms) lines.push(`| **${name}** | ${t.definition} | ${o.taxonomy[name] ?? ""} | ${(t.synonyms ?? []).join(", ")} |`)
+    lines.push(`## ${PLURAL[kind]}`, ``)
+    if (kind === "action") {
+      lines.push(`| Term | Definition | Run by | States | Also called | Labels |`, `|---|---|---|---|---|---|`)
+      for (const [name, t] of terms) lines.push(`| **${name}** | ${cell(t.definition)} | ${roles(name)} | ${moves(name)} | ${(t.synonyms ?? []).join(", ")} | ${labels(name)} |`)
+    } else if (kind === "state") {
+      lines.push(`| Term | Definition | Of | Also called | Labels |`, `|---|---|---|---|---|`)
+      for (const [name, t] of terms) lines.push(`| **${name}** | ${cell(t.definition)} | ${owners(name)} | ${(t.synonyms ?? []).join(", ")} | ${labels(name)} |`)
+    } else {
+      lines.push(`| Term | Definition | Broader | Also called | Labels |`, `|---|---|---|---|---|`)
+      for (const [name, t] of terms) lines.push(`| **${name}** | ${cell(t.definition)} | ${o.taxonomy[name] ?? ""} | ${(t.synonyms ?? []).join(", ")} | ${labels(name)} |`)
+    }
     lines.push(``)
   }
   return lines.join("\n")
 }
 
+/**
+ * One state diagram per entity. Plain edges are what the spec states: an
+ * action's from-states (every state it can leave, when it names none) to its
+ * `to`, and a same-state edge for an action that keeps its target's state (an
+ * edit). Edges labelled "(may write)" are states an effect may write
+ * (`writes`): which rows it moves, and from which state, is the effect's
+ * decision, so they are possible destinations, not certain transitions.
+ */
 export const toMermaid = (o: Ontology): string => {
-  const out: Array<string> = [`# ${o.name} state machines`, ``, `Generated from layer 6. Solid arrows are actions people take; dashed are timers and cascades.`, ``]
+  const out: Array<string> = [`# ${o.name} state machines`, ``, `Generated from layer 6. Edges are actions (⏱ internal: timers and cascades); "(may write)" marks a state an effect may write.`, ``]
   for (const [entity, def] of Object.entries(o.entities)) {
     if (def.states.length === 0) continue
+    const open = def.states.filter((s) => !(def.final ?? []).includes(s))
+    const edges = new Set<string>()
     out.push(`## ${entity}`, ``, "```mermaid", "stateDiagram-v2", `  [*] --> ${def.initial}`)
     for (const [name, a] of Object.entries(o.actions)) {
-      if (a.entity === entity && a.to) for (const from of a.from ?? []) out.push(`  ${from} --> ${a.to}: ${a.internal ? "⏱ " : ""}${name}`)
+      const label = `${a.internal ? "⏱ " : ""}${name}`
+      if (a.entity === entity && !a.creates) {
+        const froms = a.from ?? (a.to ? def.states.filter((s) => s !== a.to && !(def.final ?? []).includes(s)) : def.states)
+        for (const from of froms) edges.add(`  ${from} --> ${a.to ?? from}: ${label}`)
+      }
       for (const st of a.writes?.[entity] ?? []) {
-        const froms = a.entity === entity ? (a.from ?? def.states) : def.states.filter((s) => !(def.final ?? []).includes(s) && s !== st)
-        for (const from of froms) if (from !== st) out.push(`  ${from} --> ${st}: ${name} (effect)`)
+        // From the states the action's own rows can be in; other rows of the entity: any open state.
+        const froms = a.entity === entity && !a.creates ? (a.from ?? open) : open
+        for (const from of froms) if (from !== st && (a.entity !== entity || a.to !== st)) edges.add(`  ${from} --> ${st}: ${label} (may write)`)
       }
     }
+    out.push(...edges)
     for (const s of def.final ?? []) out.push(`  ${s} --> [*]`)
     out.push("```", ``)
   }
