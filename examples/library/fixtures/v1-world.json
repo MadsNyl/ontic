@@ -1,0 +1,179 @@
+{
+  "spec": "Library",
+  "version": 1,
+  "hash": "127e43f25cc91c",
+  "now": 1800435600000,
+  "seq": 14,
+  "ids": {
+    "ann": "member-1",
+    "ben": "member-2",
+    "cy": "member-3",
+    "dune": "book-4",
+    "emma": "book-5",
+    "c1": "copy-6",
+    "c2": "copy-7",
+    "c3": "copy-8",
+    "loan1": "loan-9",
+    "loan2": "loan-10",
+    "hold1": "hold-11",
+    "loan3": "loan-13",
+    "loan4": "loan-14"
+  },
+  "tables": {
+    "Member": [
+      {
+        "name": "Ann",
+        "email": "ann@example.com",
+        "id": "member-1",
+        "createdAt": 1799053199999,
+        "state": "Active",
+        "stateEnteredAt": 1799053199999
+      },
+      {
+        "name": "Ben",
+        "email": "ben@example.com",
+        "id": "member-2",
+        "createdAt": 1799053199999,
+        "state": "Active",
+        "stateEnteredAt": 1799053199999
+      },
+      {
+        "name": "Cy",
+        "email": "cy@example.com",
+        "id": "member-3",
+        "createdAt": 1799053199999,
+        "state": "Active",
+        "stateEnteredAt": 1799053199999
+      }
+    ],
+    "Book": [
+      {
+        "title": "Dune",
+        "author": "Frank Herbert",
+        "id": "book-4",
+        "createdAt": 1799053199999,
+        "state": "",
+        "stateEnteredAt": 1799053199999
+      },
+      {
+        "title": "Emma",
+        "author": "Jane Austen",
+        "id": "book-5",
+        "createdAt": 1799053199999,
+        "state": "",
+        "stateEnteredAt": 1799053199999
+      }
+    ],
+    "Copy": [
+      {
+        "book": "book-4",
+        "barcode": "D-1",
+        "kind": "Print",
+        "id": "copy-6",
+        "createdAt": 1799053199999,
+        "state": "OnLoan",
+        "stateEnteredAt": 1800435600000,
+        "borrower": "member-1"
+      },
+      {
+        "book": "book-4",
+        "barcode": "D-2",
+        "kind": "Audio",
+        "id": "copy-7",
+        "createdAt": 1799053199999,
+        "state": "OnLoan",
+        "stateEnteredAt": 1800435600000,
+        "borrower": "member-2"
+      },
+      {
+        "book": "book-5",
+        "barcode": "E-1",
+        "kind": "Print",
+        "id": "copy-8",
+        "createdAt": 1799053199999,
+        "state": "OnLoan",
+        "stateEnteredAt": 1799053200000,
+        "borrower": "member-3"
+      }
+    ],
+    "Loan": [
+      {
+        "copy": "copy-6",
+        "member": "member-1",
+        "start": 1799053200000,
+        "due": 1800262800000,
+        "id": "loan-9",
+        "createdAt": 1799053200000,
+        "state": "Returned",
+        "stateEnteredAt": 1799139600000,
+        "returnedAt": 1799139600000
+      },
+      {
+        "copy": "copy-8",
+        "member": "member-3",
+        "start": 1799053200000,
+        "due": 1800262800000,
+        "id": "loan-10",
+        "createdAt": 1799053200000,
+        "state": "Overdue",
+        "stateEnteredAt": 1800262800000
+      },
+      {
+        "copy": "copy-6",
+        "member": "member-1",
+        "start": 1800435600000,
+        "due": 1801645200000,
+        "id": "loan-13",
+        "createdAt": 1800435600000,
+        "state": "Open",
+        "stateEnteredAt": 1800435600000
+      },
+      {
+        "copy": "copy-7",
+        "member": "member-2",
+        "start": 1800435600000,
+        "due": 1801645200000,
+        "id": "loan-14",
+        "createdAt": 1800435600000,
+        "state": "Open",
+        "stateEnteredAt": 1800435600000
+      }
+    ],
+    "Hold": [
+      {
+        "copy": "copy-6",
+        "member": "member-2",
+        "id": "hold-11",
+        "createdAt": 1799053200000,
+        "state": "Expired",
+        "stateEnteredAt": 1799398800000,
+        "readyAt": 1799139600000
+      }
+    ],
+    "Fine": [
+      {
+        "member": "member-3",
+        "loan": "loan-10",
+        "amount": 200,
+        "id": "fine-12",
+        "createdAt": 1800262800000,
+        "state": "",
+        "stateEnteredAt": 1800262800000
+      }
+    ]
+  },
+  "schedule": [
+    {
+      "timer": "loanDue",
+      "entity": "Loan",
+      "id": "loan-13",
+      "at": 1801645200000
+    },
+    {
+      "timer": "loanDue",
+      "entity": "Loan",
+      "id": "loan-14",
+      "at": 1801645200000
+    }
+  ]
+}

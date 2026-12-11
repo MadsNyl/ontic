@@ -33,7 +33,8 @@
           "preferEffectNumber": "off",
           "missingConcurrencyOption": "off",
           "strictBooleanExpressions": "off",
-          "globalConsole": "warning"
+          "globalConsole": "warning",
+          "schemaClassMissingBrand": "off"
         }
       }
     ]

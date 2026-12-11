@@ -1,0 +1,10 @@
+[
+  { "action": "checkOut", "as": { "role": "Librarian" }, "input": { "copy": "@c1", "member": "@ann" }, "save": "loan1" },
+  { "action": "checkOut", "as": { "role": "Librarian" }, "input": { "copy": "@c3", "member": "@cy" }, "save": "loan2" },
+  { "action": "placeHold", "as": { "role": "Patron", "id": "@ben" }, "input": { "copy": "@c1", "member": "@ben" }, "save": "hold1" },
+  { "action": "returnCopy", "as": { "role": "Librarian" }, "target": "@loan1", "after": 86400000 },
+  { "action": "tick", "after": 345600000 },
+  { "action": "tick", "after": 950400000 },
+  { "action": "checkOut", "as": { "role": "Librarian" }, "input": { "copy": "@c1", "member": "@ann" }, "save": "loan3" },
+  { "action": "checkOut", "as": { "role": "Librarian" }, "input": { "copy": "@c2", "member": "@ben" }, "save": "loan4" }
+]

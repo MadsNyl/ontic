@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "toolchain": "0bc92e74a3de96",
+  "invariants": {
+    "lentCopyHasOneRunningLoan": {
+      "revision": 1,
+      "description": "A copy on loan has exactly one running loan, to its borrower.",
+      "code": "09a3e170bc42fe"
+    },
+    "borrowerOnlyWhileLent": {
+      "revision": 1,
+      "description": "A copy names a borrower exactly while it is on loan.",
+      "code": "02ce55a4a440ab"
+    },
+    "loanLimit": {
+      "revision": 1,
+      "description": "A member has at most maxLoans running loans.",
+      "code": "06f8821ec2d7af"
+    },
+    "readyHoldReservesItsCopy": {
+      "revision": 1,
+      "description": "A ready hold's copy waits at the desk.",
+      "code": "075bce7c152cb2"
+    },
+    "reservedCopyHasOneReadyHold": {
+      "revision": 1,
+      "description": "A reserved copy has exactly one ready hold.",
+      "code": "1c6b3b8f72c57e"
+    },
+    "suspendedMembersHoldNothing": {
+      "revision": 1,
+      "description": "A suspended member has no waiting or ready holds.",
+      "code": "0ed393fbb745b3"
+    }
+  },
+  "timers": {
+    "loanDue": {
+      "revision": 1,
+      "description": "A loan not returned by its due date goes overdue.",
+      "code": "1e88d6b4315ec8"
+    },
+    "holdLapses": {
+      "revision": 1,
+      "description": "A ready hold lapses after holdDays.",
+      "code": "0975c62f1ffa7d"
+    }
+  }
+}
