@@ -15,6 +15,9 @@ export interface Finding {
   readonly message: string
 }
 
+/** The bookkeeping columns every entity table has (spec_version: append-only tables). */
+export const RESERVED_COLUMNS: ReadonlyArray<string> = ["id", "created_at", "state", "state_entered_at", "created_seq", "spec_version"]
+
 export const LAYER_NAMES = ["", "Glossary", "Taxonomy", "Relations", "Constraints", "Invariants", "Behaviour", "Scenarios"] as const
 
 export const lint = (o: Ontology): Array<Finding> => {
@@ -85,6 +88,11 @@ export const lint = (o: Ontology): Array<Finding> => {
       if (f.kind === "enum" && (f.values?.length ?? 0) === 0) err(3, "emptyEnum", `${name}.${field} has no values`)
     }
     if (def.title && !def.fields[def.title]) err(3, "title", `${name} title ${def.title} is not a field`)
+    // Columns Ontic keeps for itself in every entity table (and append-only ones): a field cannot be stored there.
+    for (const field of Object.keys(def.fields)) {
+      const column = field.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+      if (RESERVED_COLUMNS.includes(column)) err(3, "reservedColumn", `${name}.${field} would be stored in ${column}, a column Ontic keeps for itself in every table; rename the field`)
+    }
     for (const s of def.states) {
       if (!term(s)) err(3, "undefinedTerm", `State ${name}.${s} is not in the glossary`)
       else if (term(s)!.kind !== "state") err(3, "wrongKind", `${s} is defined as a ${term(s)!.kind}, not a state`)

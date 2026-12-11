@@ -161,7 +161,10 @@ export const worldFromRows = (
   options: { readonly seq?: number } = {}
 ): Store => {
   const tables = new Map<string, Map<string, AnyRow>>(Object.keys(o.entities).map((e) => [e, new Map()]))
+  if (options.seq !== undefined && !(Number.isSafeInteger(options.seq) && options.seq >= 0)) throw new Error(`worldFromRows: seq ${String(options.seq)} is not a whole number of at least 0`)
   let seq = options.seq ?? 0
+  // Whole epoch milliseconds (an Invalid Date becomes NaN and is refused).
+  const time = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v)
   for (const [entity, list] of Object.entries(rows)) {
     const def = o.entities[entity]
     if (!def) throw new Error(`worldFromRows: ${entity} is not an entity of ${o.name}`)
@@ -176,7 +179,10 @@ export const worldFromRows = (
       const id = row["id"]
       if (typeof id !== "string" || id === "") throw new Error(`worldFromRows: a ${entity} row has no id`)
       if (id.includes("\u0000")) throw new Error(`worldFromRows: ${entity} id ${JSON.stringify(id)} holds U+0000, which Postgres text cannot store`)
-      if (typeof row["createdAt"] !== "number") throw new Error(`worldFromRows: ${entity} ${id} has no createdAt (a Date or epoch ms)`)
+      if (row["createdAt"] === undefined) throw new Error(`worldFromRows: ${entity} ${id} has no createdAt (a Date or epoch ms)`)
+      for (const k of BOOKKEEPING_TIMES) {
+        if (row[k] !== undefined && !time(row[k])) throw new Error(`worldFromRows: ${entity} ${id}'s ${k} ${String(raw[k])} is not a valid time (a Date or whole epoch milliseconds)`)
+      }
       if (def.states.length && typeof row["state"] !== "string") throw new Error(`worldFromRows: ${entity} ${id} has no state`)
       row["state"] ??= ""
       row["stateEnteredAt"] ??= row["createdAt"]

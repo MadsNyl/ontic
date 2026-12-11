@@ -75,6 +75,16 @@ export const checkShape = (o: Ontology, view: WorldView, scope?: LedgerScope): A
   for (const [entity, def] of Object.entries(o.entities)) {
     const fields = fieldsOf(def)
     for (const row of view.all(entity) as ReadonlyArray<AnyRow>) {
+      // Every row's bookkeeping: what the world itself relies on.
+      for (const k of ["createdAt", "stateEnteredAt"] as const) {
+        const v: unknown = row[k]
+        if (typeof v !== "number" || !Number.isSafeInteger(v)) {
+          out.push({ layer: "shape", rule: `${entity}.${k}`, message: `${entity} ${String(row.id)}: ${k}=${String(v)} is not a valid time`, entity, id: row.id })
+        }
+      }
+      if (typeof row.state !== "string") {
+        out.push({ layer: "shape", rule: `${entity}.state`, message: `${entity} ${String(row.id)}: its state ${String(row.state)} is not text`, entity, id: row.id })
+      }
       if (def.states.length > 0 && !def.states.includes(row.state)) {
         out.push({ layer: "shape", rule: `${entity}.state`, message: `${entity} ${row.id} has unknown state ${row.state}`, entity, id: row.id })
       }
