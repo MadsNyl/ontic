@@ -4,13 +4,12 @@
  * --strict / requireSnapshots); explore and walk limits come from the config
  * (`explore.maxStates`, `walks`, `length`) and flags.
  */
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { type LoadedConfig, loadConfig } from "../src/cli/config.ts"
 import { runCli } from "../src/cli/main.ts"
+import { tempDir } from "./temp.ts"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 let config: LoadedConfig
@@ -25,7 +24,7 @@ const ontic = async (argv: ReadonlyArray<string>, overrides: Partial<LoadedConfi
   const ok = await runCli(argv, { ...config, ...overrides })
   return { ok, out: lines.join("\n") }
 }
-const unversioned = (): Partial<LoadedConfig> => ({ migrations: [], snapshotDir: mkdtempSync(join(tmpdir(), "ontic-unversioned-")) })
+const unversioned = (): Partial<LoadedConfig> => ({ migrations: [], snapshotDir: tempDir("ontic-unversioned-") })
 
 describe("lint without versioning (feedback D)", () => {
   it("passes a spec with no migrations and no snapshots, saying the snapshot checks were skipped", async () => {
@@ -42,7 +41,7 @@ describe("lint without versioning (feedback D)", () => {
     expect((await ontic(["lint"], { ...unversioned(), requireSnapshots: true })).ok).toBe(false)
   })
   it("configured migrations require the snapshots", async () => {
-    const r = await ontic(["lint"], { snapshotDir: mkdtempSync(join(tmpdir(), "ontic-unversioned-")) })
+    const r = await ontic(["lint"], { snapshotDir: tempDir("ontic-unversioned-") })
     expect(r.out).toMatch(/no snapshot of v2/)
     expect(r.ok).toBe(false)
   })

@@ -28,7 +28,7 @@ import { dirname, join, resolve } from "node:path"
 import type { SpecHistory } from "../migrate.ts"
 import { type Names, names } from "../sql/names.ts"
 import { type DriverMissing, pgliteLayer, postgresLayer } from "../postgres/layers.ts"
-import { applyMigration, dryRunMigration, formatPlan, type MigrationOptions, upgradeStorageTo } from "../postgres/migrator.ts"
+import { applyMigration, dryRunMigration, formatPlan, type MigrationOptions } from "../postgres/migrator.ts"
 import { withStorage } from "../postgres/storage.ts"
 import { at, type LoadedConfig } from "./config.ts"
 
@@ -150,15 +150,8 @@ export const runMigrate = async (
 
   // A database already at this version has nothing to migrate: said, and not a failure.
   const upToDate = (message: string | undefined) => message !== undefined && /already at v\d+$/.test(message)
-  const storageLines = (title: string, changes: ReadonlyArray<string> | undefined) => (changes?.length ? [title, ...changes.map((c) => `  ${c}`)] : [])
   const dryRun = Effect.map(dryRunMigration(spec, history, migrationOptions), (r) => ({
-    text: r.upToDate
-      ? [
-        `The database is already at v${spec.version ?? 1}`,
-        ...storageLines(`Storage made by an earlier preview would be upgraded (tried in a transaction that was rolled back):`, r.storage),
-        ...(r.applied ? [] : [`The storage upgrade would not apply: ${r.error ?? "unknown error"}`])
-      ].join("\n")
-      : upToDate(r.error) ? r.error! : [
+    text: r.upToDate || upToDate(r.error) ? `The database is already at v${spec.version ?? 1}` : [
         ...(r.plan ? [formatPlan(r.plan)] : []),
         r.applied
           ? `\nApplied in a transaction that was then rolled back: the structural SQL, the data step and the readback all succeed on this data.`
@@ -166,15 +159,11 @@ export const runMigrate = async (
       ].join("\n"),
     ok: r.applied || upToDate(r.error)
   }))
-  // Storage made by an earlier preview is upgraded first, in its own transaction, whatever the version.
-  const apply = Effect.gen(function*() {
-    const storage = yield* upgradeStorageTo(spec, history, migrationOptions)
-    const migrated = yield* applyMigration(spec, history, migrationOptions).pipe(
-      Effect.map((plan) => ({ text: formatPlan(plan), ok: true })),
-      Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: upToDate(e.message) }))
-    )
-    return { ...migrated, text: [...storageLines(`Storage upgraded:`, storage), migrated.text].join("\n") }
-  }).pipe(Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: false })))
+  // One transaction: at the current version it only checks (and writes nothing); storage 0.1.0 does not upgrade is refused.
+  const apply = applyMigration(spec, history, migrationOptions).pipe(
+    Effect.map((plan) => ({ text: formatPlan(plan), ok: true })),
+    Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: upToDate(e.message) }))
+  )
 
   if (options.disposable && !options.dryRun) {
     console.log(`--disposable needs --dry-run: nothing was run`)

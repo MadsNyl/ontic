@@ -58,20 +58,3 @@ describe("historical views by creation sequence (review H10)", () => {
       }))
   })
 })
-
-describe("tables made before rows were sequenced (review M12)", () => {
-  it.layer(DbLive, { timeout: 180_000 })((it) => {
-    it.effect("get the column at startup, keep their rows first, and match a fresh install", () =>
-      Effect.gen(function*() {
-        const sql = yield* SqlClient.SqlClient
-        yield* installV1()
-        for (const table of ["member", "book", "copy", "loan", "hold", "fine"]) yield* sql.unsafe(`ALTER TABLE "${table}" DROP COLUMN created_seq`)
-        const engine = yield* makeEngine(library, { history: libraryHistory, clock: "virtual" })
-        const { migrated, fresh } = yield* expectCatalogParity(library)
-        expect(migrated).toEqual(fresh)
-        const before = [...(yield* engine.snapshot).store.tables.get("Member")!.keys()]
-        expect((yield* engine.run({ action: "registerMember", actor: { role: "Librarian" }, input: { name: "Dee", email: "dee@example.com" } })).outcome.ok).toBe(true)
-        expect([...(yield* engine.snapshot).store.tables.get("Member")!.keys()].slice(0, before.length)).toEqual(before)
-      }))
-  })
-})

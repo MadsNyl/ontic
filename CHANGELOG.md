@@ -66,7 +66,6 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 **Confirming review** (fixed before release; each with a test, run on PGlite and on Postgres 16 unless listed below as Postgres-only)
 
 - A migration that drops an entity drops its table without CASCADE and, before anything changes, refuses while views or foreign keys Ontic does not own depend on it, naming them. No CASCADE is left in the code (the catalog check's scratch schema is rolled back in a savepoint).
-- Storage made by the preview is upgraded by what each object is (definition, and Ontic's new `<prefix>:rule` marker on rule constraints), planned in full first, refused when a needed name belongs to another object, and checked against a fresh install. The upgrade also runs from `ontic migrate` at the current version (new `upgradeStorageTo`; `--dry-run` lists it), tested on a fixture database made with the preview's own code.
 - The partial ledger skips `noOverlap` unless its whole key path is loaded; a key that does not resolve never collides with another; `disjoint` reports rows it could not compare in a new `partial` list; `Interpreter.execute` returns `skipped` and `partial`.
 - `ontic migrate` reads the pid in a PGlite `postmaster.pid`: a running process, PGlite's own placeholder or an unreadable file refuses every mode; only a pid of a process that is gone is warned about.
 - The CLI refuses empty values and counts that are not whole numbers from 1.
@@ -80,20 +79,25 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 
 **Second confirming review** (fixed before release; each with a test, run on PGlite and on Postgres 16)
 
-- The preview storage upgrade changes or drops only an object whose whole definition (`pg_get_indexdef` / `pg_get_constraintdef`, type, deferral) is exactly what the preview or this version generates, or that carries Ontic's marker; anything else holding a name it needs (a `NULLS NOT DISTINCT` index, a deferrable constraint of another type) is refused by name and kept. Marking an existing constraint checks it against freshly generated DDL first.
-- `upgradeStorageTo` (and so `ontic migrate`'s first step) acts only on a database at the current version; an older one has its storage upgraded inside the migration's transaction, after the path and dependents checks, so a refused migration leaves the database byte-for-byte as it was.
+- A migration across versions runs in one transaction: a refused one (no path, a view depending on a table it drops) leaves the catalog, the comments and the meta table as they were (tested by comparing them before and after).
 - Adoption requires each append-only trigger to fire in ordinary sessions (`tgenabled` `O`); `ENABLE REPLICA` or `ENABLE ALWAYS` is refused, like a disabled one.
-- `worldFromRows` refuses a `state` that is not text on any entity, with states or without. `checkLedger`, given a store, reports an id counter (`seq`) that is not a whole number of at least 0 (`shape`, rule `seq`, `BuiltInRule.seq`); `execute` therefore refuses such a store instead of making ids from it.
+- `worldFromRows` refuses a `state` that is not text on any entity, with states or without. `checkLedger`, given a store, reports an id counter (`seq`) that is not a whole number of at least 0 (`shape`, rule `seq`, `BuiltInRule.seq`); `execute` checks the store's `seq` before the action runs, so it never makes an id from such a counter (`seq: -1` is refused before any create).
 - State diagrams draw a "(may write)" edge into an action's own to-state from states outside its from-states (another row of the entity can be there); only the edge the action's plain transition already draws is left out.
-- Docs: a storage upgrade that replaces a rule needs CREATE on the database ([Limits](docs/limits.md#permissions)).
+
+**Final review** (fixed before release; each with a test, run on PGlite and on Postgres 16)
+
+- **Databases made by the unreleased pre-0.1.0 preview are not supported.** The preview was never published, and 0.1.0 has no code to upgrade its storage. A stamped database whose Ontic bookkeeping is not in 0.1.0's format (no recorded `lock_key`, no `<prefix>_row_seq`, an entity table without `created_seq`, a unique or no-overlap rule whose constraint is missing or lacks Ontic's marker) is refused at startup and by `ontic migrate` in every mode, before anything changes, with a message saying it was created by an unreleased preview: recreate it, or adopt its data with 0.1.0's adoption path. The check reads the catalog only (no scratch schema, no CREATE). Adoption refuses tables whose rule constraints lack the marker.
+- `ontic migrate` is one transaction: at the current version it checks the storage and writes nothing.
+- Versioned NOT NULL checks without Ontic's marker are never adopted by their shape: Ontic changes only the ones it marked.
+- Every test removes what it creates (temp directories through `test/temp.ts`; Postgres databases and schemas in `finally`/`ensuring`); a global setup gives each run its own temp root and fails the run if anything is left in it or on the test Postgres.
 
 **Postgres-only tests** (skipped on PGlite, which has one connection and no roles): `test/review-permissions.test.ts` (adoption without CREATE), `test/review2-lock.test.ts` (two lock keys registering at once) and the `--dry-run --disposable on Postgres` case in `test/cli-flags.test.ts` (`CREATE DATABASE … TEMPLATE`). `pnpm test:postgres` or `ONTIC_TEST_DATABASE_URL` runs them.
 
 **Planned for 0.2**: list and JSON fields with length rules; roles conditioned on the target row; read rules; idempotent actions (a no-op instead of a refusal); prefixed entity tables.
 
-**Breaking changes for users of the preview tarball**
+**Breaking changes for code written against the preview tarball**
 
-Databases made with the preview are brought to the new form at startup (or by `ontic migrate`), under the lock, in one transaction: unique indexes become deferred exclusion constraints named `<prefix>_<rule>`, no-overlap constraints are renamed and deferred, every entity table gets a `created_seq` column (existing rows keep NULL and load first) and the sequence `<prefix>_row_seq`, and the meta table records `lock_key`. Do not run preview and 0.1.0 engines on one database at the same time: the default lock key changed.
+Databases the preview created are not supported (see the final review above): 0.1.0 refuses them; recreate them, or adopt their data. The API changes:
 
 - `ontic/postgres` no longer exports internals: `setMeta`, `lock`, `writeRows`, `metaDdl`, `timersDdl`, `outboxDdl`, `outboxColumns`, `readMeta`, `inspect`, `decide`, `validatePath`, `readSchedule`, `saveSchedule`, `writeOutbox`, `snapshotProblems`, `rowWrites`, `historyFindings`, `describeError` and their types (`Inspection`, `Verdict`). Use `installWorld` (new) to install a world as an older version held it; `writeWorld` and `loadWorld` remain.
 - `pgliteLayer` and `postgresLayer` have `DriverMissing` in their error type.
@@ -110,15 +114,14 @@ Databases made with the preview are brought to the new form at startup (or by `o
 - `ViolationSchema.layer` is the literal union of layers (was `string`): a payload with another layer no longer decodes. `Refused.refusal` returns the schema's type.
 - `toMermaid` and `toGlossaryMarkdown` produce different text (see above); coverage items for state changes made through `writes` are `write:<action>:<entity>><state>`, no longer `move:`.
 - `ontic lint` no longer fails for a missing snapshot when the spec is not versioned (use `--strict` to keep the old behaviour).
-- Unique and no-overlap constraints carry a COMMENT (`<prefix>:rule`); preview databases get it at the storage upgrade.
+- Unique and no-overlap constraints carry a COMMENT (`<prefix>:rule`); a database whose rule constraints lack it is refused.
 - A migration that drops an entity refuses while objects Ontic does not own depend on its table (it used to drop them with CASCADE).
 - `ontic migrate` and `migrate --dry-run` refuse a PGlite directory that is open or whose `postmaster.pid` cannot be judged (they used to warn and go ahead).
 - The CLI refuses empty flag values and counts below 1.
 - Violations of typed refusals carry their data encoded (`NumberFromString` fields as strings); read it through `refused.as(Class)`.
 - `checkLedger` returns `partial` as well; `upcastWorld` is unchanged. The ledger refuses rows whose `createdAt`, `stateEnteredAt` or `state` are malformed; the lint refuses fields stored in Ontic's columns (`createdSeq`, `specVersion`, ...).
 - Coverage counts a change into an action's to-state on another row as a `write:` item, no longer as `move:`.
-- The preview storage upgrade refuses, naming it, an object that holds a name it needs but is not exactly what Ontic generated (it used to leave it and go on, or to replace it): rename or drop that object first.
-- `upgradeStorageTo` returns no changes for a database at an older version (the migration upgrades its storage); it used to upgrade storage of any version in a transaction of its own.
+- Storage in another format than 0.1.0's is refused, not upgraded; `upgradeStorageTo` and the preview-storage upgrade are gone. `createSchema` records `lock_key`.
 - Adoption refuses append-only triggers set to `ENABLE REPLICA` or `ENABLE ALWAYS`.
-- `worldFromRows` throws for a non-text `state` on an entity without states (it used to keep it); `checkLedger` and `execute` refuse a store whose `seq` is not a whole number of at least 0 (new rule `seq`).
+- `worldFromRows` throws for a non-text `state` on an entity without states (it used to keep it); `checkLedger` and `execute` refuse a store whose `seq` is not a whole number of at least 0 (new rule `seq`; `execute` before the action runs).
 - `toMermaid` draws more "(may write)" edges (into an action's to-state from states outside its from-states).

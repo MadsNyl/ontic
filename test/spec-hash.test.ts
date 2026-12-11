@@ -19,8 +19,7 @@
  * code fingerprints (not the mark); cli.test.ts runs `ontic lint` in-process.
  */
 import { execFileSync } from "node:child_process"
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
@@ -28,6 +27,7 @@ import { runCli } from "../src/cli/main.ts"
 import { type LoadedConfig, loadConfig } from "../src/cli/config.ts"
 import { diffSpecs, fingerprintFindings, type Fingerprints, fingerprints, type Invariant, type Ontology, snapshot, toolchainMark } from "./lib.ts"
 import { library } from "./support.ts"
+import { tempDir } from "./temp.ts"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const committedDir = join(root, "examples/library/snapshots")
@@ -56,7 +56,7 @@ const ontic = async (argv: ReadonlyArray<string>, snapshotDir: string) => {
 
 /** A temp copy of the committed snapshots, with fingerprints recorded here (under vitest). */
 const scratchSnapshots = (edit: (fp: Fingerprints) => Fingerprints = (fp) => fp) => {
-  const dir = mkdtempSync(join(tmpdir(), "ontic-snap-"))
+  const dir = tempDir("ontic-snap-")
   for (const file of ["v1.json", "v2.json"]) copyFileSync(join(committedDir, file), join(dir, file))
   writeFileSync(join(dir, "fingerprints.json"), JSON.stringify(edit(fingerprints(library))))
   return dir

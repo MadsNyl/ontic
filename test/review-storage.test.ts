@@ -3,8 +3,7 @@
  * storage prefixes differ. Schema-wide names (the indexes behind unique and
  * no-overlap rules) carry the prefix; the default lock key uses the whole
  * hash; a database remembers its lock key and refuses an engine or a
- * migration configured with another; databases made with unprefixed names
- * are brought to the prefixed ones.
+ * migration configured with another.
  */
 // @effect-diagnostics anyUnknownInErrorContext:off
 import { describe, expect, it } from "@effect/vitest"
@@ -57,30 +56,9 @@ describe("storage prefix isolation (review H7)", () => {
         yield* resetSchema
         yield* installV1()
         const sql = yield* SqlClient.SqlClient
-        yield* sql.unsafe(`INSERT INTO ontic_meta (key, value) VALUES ('lock_key', '7')`)
+        yield* sql.unsafe(`UPDATE ontic_meta SET value = '7' WHERE key = 'lock_key'`)
         const applied = yield* Effect.exit(applyMigration(library, libraryHistory))
         expect(failure(applied)).toMatch(/lock key/)
-      }))
-
-    it.effect("a database made with unprefixed index names is brought to the prefixed ones (catalog parity)", () =>
-      Effect.gen(function*() {
-        const sql = yield* SqlClient.SqlClient
-        yield* installV1()
-        // As the 0.1.0 previews made them: named by the rule alone, unique rules as unique indexes,
-        // no-overlap rules as exclusion constraints checked immediately.
-        for (const rule of v1.constraints) {
-          if (rule.kind !== "unique" && rule.kind !== "noOverlap") continue
-          const c = schemaOf(v1).constraints.find((x) => x.name === names().indexName(snake(rule.name)))!
-          const legacy = snake(rule.name)
-          yield* sql.unsafe(`ALTER TABLE "${c.table}" DROP CONSTRAINT "${c.name}"`)
-          if (rule.kind === "unique") {
-            const where = rule.whenStates ? ` WHERE state IN (${rule.whenStates.map((x) => `'${x}'`).join(", ")})` : ""
-            yield* sql.unsafe(`CREATE UNIQUE INDEX ${legacy} ON ${c.table} (${rule.fields.map((f) => `"${f}"`).join(", ")})${where}`)
-          } else yield* sql.unsafe(c.create.replace(`"${c.name}"`, legacy).replace(" DEFERRABLE INITIALLY DEFERRED", ""))
-        }
-        yield* makeEngine(library, { history: libraryHistory, clock: "virtual" })
-        const { migrated, fresh } = yield* expectCatalogParity(library)
-        expect(migrated).toEqual(fresh)
       }))
   })
 })

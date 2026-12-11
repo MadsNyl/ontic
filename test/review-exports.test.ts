@@ -29,7 +29,6 @@ describe("ontic/postgres exports (review M15)", () => {
       "scheduler",
       "startup",
       "storageLayer",
-      "upgradeStorageTo",
       "withStorage",
       "writeWorld"
     ])

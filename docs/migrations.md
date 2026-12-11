@@ -76,10 +76,8 @@ All in one transaction, under the application's lock:
 
 1. Check the path: the stored hash is the history's, every step has its
    snapshots and passes `lintMigration`, no earlier step needs a repair; and
-   no object Ontic does not own depends on a table it drops. Then bring
-   storage made by the 0.1.0 preview to the current form (see
-   [Postgres](postgres.md#storage-names); it needs CREATE on the database
-   when it replaces a rule), in this same transaction.
+   no object Ontic does not own depends on a table it drops; the storage is
+   in 0.1.0's format (see [Postgres](postgres.md#storage-names)).
 2. Load the world as the stored version describes it.
 3. Apply each step in memory: renames, state mappings, drops, backfills, then
    repairs (ordinary actions of the new spec, as System), then every timer
@@ -128,12 +126,8 @@ sequence before its data step, and rows numbered after it are left out.
 Mutable rows carry today's values: a backfill of an append-only field must
 depend only on facts that do not change afterwards.
 
-Steps applied by the 0.1.0 preview recorded no row-sequence boundary, only
-the clock they ran at; for them a mutable row is in the view when it was
-created at or before that time. A row created at the very instant of such a
-step (possible under the virtual clock) is then counted as existing at it.
-Steps applied from 0.1.0 on use the boundary and have no such tie. A field of an append-only entity
-cannot change type, and cannot be dropped once an earlier backfill may read it.
+A field of an append-only entity cannot change type, and cannot be dropped
+once an earlier backfill may read it.
 
 ## Code changes
 

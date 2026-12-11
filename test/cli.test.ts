@@ -8,8 +8,7 @@
  */
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
-import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
@@ -18,6 +17,7 @@ import { type LoadedConfig, loadConfig } from "../src/cli/config.ts"
 import { ddl, diffSpecs, fingerprints, lint, names, type Ontology, pgliteLayer, setMeta, snapshot, type Store, timersDdl, withStorage, writeWorld } from "./lib.ts"
 import { library, libraryHistory, v1, v1World } from "./support.ts"
 import example from "../examples/library/ontic.config.ts"
+import { tempDir } from "./temp.ts"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const committedDir = join(root, "examples/library/snapshots")
@@ -52,7 +52,7 @@ const ontic = async (argv: ReadonlyArray<string>, overrides: Partial<LoadedConfi
 
 /** A temp copy of the committed snapshots; fingerprints recorded here (under vitest) unless `committedFingerprints`. */
 const scratchSnapshots = (options: { readonly committedFingerprints?: boolean } = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), "ontic-cli-"))
+  const dir = tempDir("ontic-cli-")
   for (const file of ["v1.json", "v2.json", "fingerprints.json"]) copyFileSync(join(committedDir, file), join(dir, file))
   if (!options.committedFingerprints) writeFileSync(join(dir, "fingerprints.json"), JSON.stringify(fingerprints(library)))
   return dir
@@ -170,7 +170,7 @@ describe("ontic lint", () => {
   })
 
   it("finds a missing fingerprints.json and a migration that does not cover its diff", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ontic-cli-"))
+    const dir = tempDir("ontic-cli-")
     for (const file of ["v1.json", "v2.json"]) copyFileSync(join(committedDir, file), join(dir, file))
     const { ok, out } = await ontic(["lint"], { snapshotDir: dir, migrations: [{ ...config.migrations![0]!, backfill: {} }] })
     expect(ok).toBe(false)
@@ -221,7 +221,7 @@ describe("ontic migrate (F89, QA4 F118)", () => {
         for (const statement of ddl(v1, n).statements) yield* sql.unsafe(statement)
         const store: Store = { seq: world.seq, tables: new Map(Object.entries(world.tables).map(([e, rows]) => [e, new Map(rows.map((r) => [r.id, r]))])) }
         yield* writeWorld(v1, undefined, store)
-        for (const [key, value] of [["spec_version", "1"], ["spec_hash", v1.hash], ["now", String(world.now)], ["seq", String(world.seq)]] as const) yield* setMeta(key, value)
+        for (const [key, value] of [["spec_version", "1"], ["spec_hash", v1.hash], ["now", String(world.now)], ["seq", String(world.seq)], ["lock_key", String(n.lockKey)]] as const) yield* setMeta(key, value)
         yield* sql.unsafe(timersDdl(n))
         for (const d of world.schedule) yield* sql.unsafe(`INSERT INTO ${n.timers} VALUES ($1, $2, $3, $4)`, [d.timer, d.entity, d.id, d.at])
       }))
@@ -231,18 +231,18 @@ describe("ontic migrate (F89, QA4 F118)", () => {
     Effect.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<A>(query).unprepared).pipe(Effect.provide(pgliteLayer({ dataDir })), Effect.orDie))
   const metaOf = async (dataDir: string) => new Map((await read<{ key: string; value: string }>(dataDir, `SELECT key, value FROM ${n.meta}`)).map((r) => [r.key, r.value]))
   const copyOfV1 = () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "ontic-v1-")), "data")
+    const dir = join(tempDir("ontic-v1-"), "data")
     cpSync(pristine, dir, { recursive: true })
     return dir
   }
 
   beforeAll(async () => {
-    pristine = join(mkdtempSync(join(tmpdir(), "ontic-v1-")), "data")
+    pristine = join(tempDir("ontic-v1-"), "data")
     await Effect.runPromise(installV1(pristine))
   })
 
   it("a dry run on a PGlite directory that does not exist refuses and creates nothing", async () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "ontic-")), "nothing-here")
+    const dir = join(tempDir("ontic-"), "nothing-here")
     const { ok, out } = await ontic(["migrate", "--dry-run", "--db", dir])
     expect(ok).toBe(false)
     expect(out).toMatch(/There is no PGlite database at/)

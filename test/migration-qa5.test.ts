@@ -69,10 +69,10 @@ describe("QA round 5: versioned NOT NULL checks are the engine's by explicit own
         const ours = yield* sql.unsafe<{ def: string }>(`SELECT pg_get_constraintdef(k.oid) AS def FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND k.conname = 'log_audit_v2_not_null'`).unprepared
         expect(ours.map((r) => r.def)).toEqual(["CHECK ((code >= 0))"])
         expect(yield* insertsWithout("log", "extra")).toBe("inserted")
-        yield* sql.unsafe(`DROP SCHEMA other CASCADE`)
-      }))
+      }).pipe(Effect.ensuring(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(`DROP SCHEMA IF EXISTS other CASCADE`)).pipe(Effect.ignore))))
 
-    it.effect("a versioned check made before ownership was recorded is adopted by its exact shape", () =>
+    // Final review: checks without Ontic's marker are never adopted by their shape (that served only the preview).
+    it.effect("a versioned check without Ontic's marker is not Ontic's: a later migration leaves it as it is", () =>
       Effect.gen(function*() {
         const s3 = shop(3, { Thing: thing, Log: logWith("optional") })
         const h = historyOf([s1, s2, s3], [m12, migration({ from: 2, to: 3, description: "extras optional" })])
@@ -81,7 +81,9 @@ describe("QA round 5: versioned NOT NULL checks are the engine's by explicit own
         const sql = yield* SqlClient.SqlClient
         yield* sql.unsafe(`COMMENT ON CONSTRAINT log_extra_v2_not_null ON log IS NULL`)
         yield* start(s3, h)
-        expect(yield* insertsWithout("log", "extra")).toBe("inserted")
+        expect(yield* insertsWithout("log", "extra")).toMatch(/^refused/)
+        const kept = yield* sql.unsafe<{ conname: string }>(`SELECT conname FROM pg_constraint WHERE conname = 'log_extra_v2_not_null'`).unprepared
+        expect(kept.map((k) => k.conname)).toEqual(["log_extra_v2_not_null"])
       }))
   })
 })

@@ -77,7 +77,7 @@ export const installV1 = (world: Fixture = v1World(), options: { readonly now?: 
     const store = storeOf(world)
     // One transaction, so the deferred foreign keys are checked once every row is in.
     yield* sql.withTransaction(writeWorld(v1, undefined, store))
-    const stamp: Array<[string, string]> = options.unstamped ? [["app_schema", "library-1"]] : [["spec_version", "1"], ["spec_hash", v1.hash]]
+    const stamp: Array<[string, string]> = options.unstamped ? [["app_schema", "library-1"]] : [["spec_version", "1"], ["spec_hash", v1.hash], ["lock_key", String(N.lockKey)]]
     for (const [key, value] of [...stamp, ["now", String(options.now ?? world.now)], ["seq", String(world.seq)]]) {
       yield* sql.unsafe(`INSERT INTO ${N.meta} (key, value) VALUES ($1, $2)`, [key, value])
     }
@@ -156,7 +156,7 @@ export const installShop = (o: Ontology, stamp: { readonly version?: string; rea
     const store = buildSeed(o, seed).store
     yield* sql.withTransaction(writeWorld(snapshot(o), undefined, store))
     const meta: Array<[string, string]> = [["now", String(seed.now)], ["seq", String(store.seq)]]
-    if (stamp.version !== undefined) meta.push(["spec_version", stamp.version])
+    if (stamp.version !== undefined) meta.push(["spec_version", stamp.version], ["lock_key", String(N.lockKey)])
     if (stamp.hash !== undefined) meta.push(["spec_hash", stamp.hash])
     for (const [key, value] of meta) yield* sql.unsafe(`INSERT INTO ${N.meta} (key, value) VALUES ($1, $2)`, [key, value])
     return store
@@ -293,18 +293,17 @@ export const expectCatalogParity = (o: Ontology) =>
     return { migrated, fresh }
   })
 
-// ---------------------------------------------------------------- the preview tarball's database
+// ---------------------------------------------------------------- the whole database, for "nothing changed"
 
-/**
- * A library database exactly as the preview tarball (ontic c5da1c0) left it:
- * its DDL (unique rules as plain unique indexes named by the rule alone, no
- * created_seq, no lock_key), bookkeeping and rows. Made by
- * test/fixtures/make-preview-fixture.ts.txt from a checkout of c5da1c0.
- */
-export const previewStatements = (): ReadonlyArray<string> => read("./fixtures/preview-c5da1c0.json").statements
-
-export const installPreview = Effect.gen(function*() {
+/** Everything a startup or a migration could change: relations, the catalog, columns, constraint comments, the meta table. */
+export const dbState = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  yield* resetSchema
-  yield* sql.withTransaction(Effect.forEach(previewStatements(), (s) => sql.unsafe(s).unprepared, { discard: true }))
+  const q = <A extends object>(text: string) => sql.unsafe<A>(text).unprepared
+  return {
+    catalog: yield* catalogOf,
+    relations: yield* q<{ r: string }>(`SELECT c.relname::text || ' ' || c.relkind::text AS r FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() ORDER BY 1`),
+    columns: yield* q<{ c: string }>(`SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY 1`),
+    comments: yield* q<{ c: string }>(`SELECT k.conname || '=' || coalesce(obj_description(k.oid, 'pg_constraint'), '') AS c FROM pg_constraint k JOIN pg_namespace s ON s.oid = k.connamespace WHERE s.nspname = current_schema() ORDER BY 1`),
+    meta: yield* q<{ key: string; value: string }>(`SELECT key, value FROM ${N.meta} ORDER BY key`)
+  }
 })

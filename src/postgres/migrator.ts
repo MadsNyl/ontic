@@ -23,7 +23,7 @@
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
 import { columnName, ddl, type DbSchema, prelude, schemaOf, snake, type SpecShape, sqlFindings, tableName } from "../sql/ddl.ts"
-import { definitionOf, freshInstallDifferences, referenceRuleObjects, type RuleObject, ruleObjectsOf } from "./catalog.ts"
+import { freshInstallDifferences } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
 import type { AnyRow, Constraint, Ontology } from "../define.ts"
@@ -108,7 +108,9 @@ export const lock = Effect.flatMap(Storage, (n) => run(`SELECT pg_advisory_xact_
 /**
  * The lock key a database was created with is recorded (`lock_key`); two keys
  * would not exclude each other, so an engine or a migration configured with
- * another is refused. `record` writes it when the database has none yet.
+ * another is refused. `record` writes it when a database without a version
+ * stamp (new, or data being adopted) has none yet; a stamped database without
+ * one is not in 0.1.0's format (`requireCurrentFormat`).
  */
 const checkLockKey = (record: boolean) =>
   Effect.gen(function*() {
@@ -116,7 +118,7 @@ const checkLockKey = (record: boolean) =>
     // Engines with different keys do not exclude each other; the bootstrap lock (fixed by the prefix) serialises
     // them here, and the key is claimed only if none is there, then read back: the first registration wins.
     yield* run(`SELECT pg_advisory_xact_lock(${n.bootstrapLockKey})`)
-    if (record && (yield* existing([n.meta])).length) {
+    if (record && (yield* existing([n.meta])).length && !(yield* readMeta).has("spec_version")) {
       yield* run(`INSERT INTO ${n.meta} (key, value) VALUES ('lock_key', $1) ON CONFLICT (key) DO NOTHING`, [String(n.lockKey)])
     }
     const stored = (yield* readMeta).get("lock_key")
@@ -128,93 +130,63 @@ const checkLockKey = (record: boolean) =>
   })
 
 /**
- * Unique and no-overlap rules as the 0.1.0 preview made them (unique indexes
- * and immediate exclusion constraints, named by the rule alone), brought to
- * the current form (`<prefix>_<rule>`, an exclusion constraint deferred to
- * commit, marked `<prefix>:rule`).
- *
- * Ontic modifies or drops an object only when its whole definition (the
- * index definition, and for a constraint its type, definition, deferrable
- * and initially-deferred flags) is exactly what Ontic generates for the rule
- * (the preview's generator for an object with the rule's old name, today's
- * for one with its current name), or when it carries Ontic's marker. The
- * generated definitions are made in scratch schemas inside rolled-back
- * savepoints. Any other object with a name a rule needs refuses the upgrade,
- * naming it, and is kept. The plan is made in full first; afterwards every
- * rule's object is checked against what Ontic generates. When every rule
- * already has its marked current constraint, nothing is compared or changed.
- * Returns what changed.
+ * What keeps a database's Ontic bookkeeping from being 0.1.0's, for the
+ * tables of `spec` (the version it is stamped with): the recorded lock key,
+ * the row sequence, every entity table's `created_seq` column, and every
+ * unique and no-overlap rule as its constraint `<prefix>_<rule>` with
+ * Ontic's marker. Storage made by the unreleased pre-0.1.0 preview has none
+ * of these. Read from the catalog; nothing is created or compared in a
+ * scratch schema.
  */
-const upgradeIndexRules = (spec: SpecSnapshot) =>
+const storageFormatProblems = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
     const n = yield* Storage
-    const rules = spec.constraints.filter((c) => c.kind === "unique" || (c.kind === "noOverlap" && c.key.length === 1))
-    if (!rules.length) return [] as Array<string>
-    const target = new Map(schemaOf(spec, n).constraints.filter((c) => c.index).map((c) => [c.name, c]))
-    const tables = [...new Set(rules.map((r) => tableName(r.entity)))]
-    const named = (objects: ReadonlyArray<RuleObject>, name: string) => objects.find((o) => o.name === name)
-    const objects = yield* ruleObjectsOf(tables)
-    const current = (rule: Constraint) => n.indexName(snake(rule.name))
-    if (rules.every((r) => named(objects, current(r))?.mark === n.ruleMark)) return [] as Array<string>
-
-    const reference = yield* referenceRuleObjects(spec)
-    const same = (o: RuleObject, want: RuleObject | undefined) => !!want && definitionOf(o) === definitionOf(want)
-    const isCurrent = (o: RuleObject) => rules.some((r) => o.name === current(r) && (o.mark === n.ruleMark || same(o, reference.current.get(o.name))))
-    const isLegacy = (o: RuleObject) => rules.some((r) => o.name === snake(r.name) && o.mark === null && same(o, reference.preview.get(o.name)))
-    const notOntics = (o: RuleObject) => `${o.name} on ${o.table} is not Ontic's: its definition is not what Ontic generates for the rule, and it has no Ontic marker`
-
-    const drops: Array<RuleObject> = []
-    const creates: Array<string> = []
-    const marks: Array<string> = []
-    const refused: Array<string> = []
-    for (const rule of rules) {
-      const name = current(rule)
-      const have = named(objects, name)
-      if (have && isCurrent(have)) {
-        if (have.mark === n.ruleMark && !same(have, reference.current.get(name))) {
-          drops.push(have)
-          creates.push(name)
-        } else if (have.mark === null) marks.push(name)
-        continue
-      }
-      // Created now: its name must be free, or held by an object about to go (another rule's preview index).
-      if (have && !isLegacy(have)) refused.push(notOntics(have))
-      const old = named(objects, snake(rule.name))
-      if (old && isLegacy(old)) drops.push(old)
-      else if (old && !isCurrent(old)) refused.push(notOntics(old))
-      creates.push(name)
-    }
-    // A name the current form needs may also be held by a relation that is not an index on these tables.
-    const going = new Set(drops.map((d) => d.name))
-    const elsewhere = creates.length
-      ? (yield* run<{ name: string }>(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() AND c.relname = ANY($1::text[])`, [creates]))
-        .map((r) => r.name).filter((x) => !going.has(x) && !named(objects, x))
+    const schema = schemaOf(spec, n)
+    const problems: Array<string> = []
+    if (!(yield* readMeta).has("lock_key")) problems.push(`${n.meta} records no lock_key`)
+    const sequence = yield* run(
+      `SELECT 1 FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() AND c.relname = $1 AND c.relkind = 'S'`,
+      [n.rowSequence]
+    )
+    if (!sequence.length) problems.push(`the sequence ${n.rowSequence} is missing`)
+    const tables = yield* existing(schema.tables.map((t) => t.name))
+    const ordered = new Set((yield* run<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ANY($1::text[]) AND column_name = 'created_seq'`,
+      [tables]
+    )).map((r) => r.table_name))
+    for (const t of tables) if (!ordered.has(t)) problems.push(`table ${t} has no created_seq column`)
+    const rules = schema.constraints.filter((c) => c.index)
+    const found = rules.length
+      ? yield* run<{ t: string; name: string; mark: string | null }>(
+        `SELECT c.relname AS t, k.conname AS name, obj_description(k.oid, 'pg_constraint') AS mark
+         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace s ON s.oid = c.relnamespace
+         WHERE s.nspname = current_schema() AND k.conname = ANY($1::text[])`,
+        [rules.map((r) => r.name)]
+      )
       : []
-    for (const x of elsewhere) refused.push(`${x} is not Ontic's: another relation has the name`)
-    if (refused.length) {
-      return yield* new MigrationError({ message: `Refusing to upgrade the storage: ${[...new Set(refused)].join("; ")}. Ontic never drops what it did not generate: rename or drop ${refused.length === 1 ? "it" : "them"} yourself, then start again` })
+    for (const r of rules.filter((x) => tables.includes(x.table))) {
+      const have = found.find((k) => k.name === r.name && k.t === r.table)
+      if (!have) problems.push(`the constraint ${r.name} on ${r.table} is missing`)
+      else if (have.mark !== n.ruleMark) problems.push(`the constraint ${r.name} on ${r.table} has no Ontic marker`)
     }
+    return problems
+  })
 
-    const changes: Array<string> = []
-    for (const d of drops) yield* run(d.constraint ? `ALTER TABLE "${d.table}" DROP CONSTRAINT "${d.name}"` : `DROP INDEX "${d.name}"`)
-    for (const name of creates) {
-      yield* run(target.get(name)!.create)
-      yield* run(target.get(name)!.mark!)
-      const replaced = drops.find((d) => d.name === name || rules.some((r) => current(r) === name && d.name === snake(r.name)))
-      changes.push(replaced ? `replaced ${replaced.name} with ${name} (deferred to commit)` : `created ${name}`)
-    }
-    for (const name of marks) {
-      yield* run(target.get(name)!.mark!)
-      changes.push(`marked ${name} as Ontic's`)
-    }
-    // Every rule's object is now exactly what Ontic generates, and marked.
-    const after = yield* ruleObjectsOf(tables)
-    const wrong = rules.map(current).filter((name) => {
-      const o = named(after, name)
-      return !o || o.mark !== n.ruleMark || !same(o, reference.current.get(name))
+/**
+ * Refuse, before anything changes, a database whose bookkeeping is not in
+ * 0.1.0's format: stamped data (made by the unreleased preview, which 0.1.0
+ * does not upgrade), or unstamped data being adopted.
+ */
+const requireCurrentFormat = (spec: SpecSnapshot, adopted: boolean) =>
+  Effect.gen(function*() {
+    const problems = yield* storageFormatProblems(spec)
+    if (!problems.length) return
+    const n = yield* Storage
+    return yield* new MigrationError({
+      message: adopted
+        ? `Refusing to adopt the unstamped data as v${spec.version}: its tables are not what Ontic 0.1.0 creates (${problems.join("; ")}). Bring them to a fresh install's form, then adopt them`
+        : `The database's ${n.prefix} storage is not in Ontic 0.1.0's format (${problems.join("; ")}): this database was created by an unreleased Ontic preview, which 0.1.0 does not upgrade; recreate it or adopt its data with 0.1.0's adoption path. Nothing was changed`
     })
-    if (wrong.length) return yield* new MigrationError({ message: `The storage upgrade left ${wrong.join(", ")} different from what Ontic generates for v${spec.version}` })
-    return changes
   })
 
 // ---------------------------------------------------------------- what is stored
@@ -445,16 +417,14 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
       const snapshotAt = (version: number) => (version === spec.version ? spec : history.snapshots.find((s) => s.version === version))
       // Historical views hold only rows that existed when each step ran: append-only rows by the version
       // that wrote them; mutable rows by the row sequence against the boundary recorded when the step was
-      // applied (rows without one were written before rows were sequenced, so before any such step), or,
-      // for steps recorded before boundaries were, by creation time against the step's clock.
+      // applied (rows without a number were there before rows were numbered, so before any such step). A
+      // step with no record ran before the data was adopted: every mutable row counts as existing then.
       store = upcastWorld(store, older, history.migrations, spec, snapshotAt, {
         existed: (m, entity, row) => {
-          const record = stepRecord(meta, m)
-          if (record.rows !== undefined) {
-            const n = createdSeq.get(`${entity}:${row.id}`)
-            return n === undefined || n <= record.rows
-          }
-          return record.at === undefined || row.createdAt <= record.at
+          const rows = stepBoundary(meta, m)
+          if (rows === undefined) return true
+          const n = createdSeq.get(`${entity}:${row.id}`)
+          return n === undefined || n <= rows
         }
       })
     }
@@ -462,18 +432,17 @@ export const loadWorld = (spec: SpecSnapshot, history: SpecHistory) =>
   })
 
 /**
- * What a migration step's meta record says about when it ran: the clock
- * (`at`) and the last value of the row sequence before its data step
- * (`rows`). Either is undefined when the step was recorded without it.
+ * The last value of the row sequence before a migration step's data step,
+ * from its meta record (undefined when the step has no record).
  */
-const stepRecord = (meta: ReadonlyMap<string, string>, m: Migration): { readonly at?: number; readonly rows?: number } => {
+const stepBoundary = (meta: ReadonlyMap<string, string>, m: Migration): number | undefined => {
   const raw = meta.get(`migration:${m.from}->${m.to}`)
-  if (!raw) return {}
+  if (!raw) return undefined
   try {
-    const record = JSON.parse(raw) as { readonly at?: unknown; readonly rows?: unknown }
-    return { ...(typeof record.at === "number" ? { at: record.at } : {}), ...(typeof record.rows === "number" ? { rows: record.rows } : {}) }
+    const record = JSON.parse(raw) as { readonly rows?: unknown }
+    return typeof record.rows === "number" ? record.rows : undefined
   } catch {
-    return {}
+    return undefined
   }
 }
 
@@ -483,28 +452,6 @@ const rowSequenceValue = Effect.gen(function*() {
   const [row] = yield* run<{ last_value: string | number; is_called: boolean }>(`SELECT last_value, is_called FROM ${n.rowSequence}`)
   return row ? (row.is_called ? Number(row.last_value) : Number(row.last_value) - 1) : 0
 })
-
-/**
- * Tables made before rows were sequenced get the row sequence and an empty
- * `created_seq` column (their rows keep NULL: they come first, in the order
- * they had); new rows are numbered from now on.
- */
-const ensureRowOrder = (spec: SpecSnapshot) =>
-  Effect.gen(function*() {
-    const n = yield* Storage
-    yield* run(`CREATE SEQUENCE IF NOT EXISTS ${n.rowSequence}`)
-    const tables = schemaOf(spec, n).tables.map((t) => t.name)
-    const missing = yield* run<{ table_name: string }>(
-      `SELECT t.table_name FROM information_schema.tables t WHERE t.table_schema = current_schema() AND t.table_name = ANY($1::text[])
-       AND NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = t.table_schema AND c.table_name = t.table_name AND c.column_name = 'created_seq')`,
-      [tables]
-    )
-    for (const { table_name } of missing) {
-      yield* run(`ALTER TABLE "${table_name}" ADD COLUMN created_seq bigint`)
-      yield* run(`ALTER TABLE "${table_name}" ALTER COLUMN created_seq SET DEFAULT nextval('${n.rowSequence}'::regclass)`)
-    }
-    return missing.map((m) => `added created_seq to ${m.table_name}`)
-  })
 
 /** Meta keys Ontic owns: an adapter may not forget them. */
 const RESERVED = new Set(["spec_version", "spec_hash", "now", "seq", "seed", "lock_key"])
@@ -531,13 +478,6 @@ const verifyAdoption = (spec: SpecSnapshot) =>
         message: `Refusing to adopt the unstamped data as v${spec.version}: its tables do not enforce what a fresh install of v${spec.version} does (${differences.slice(0, 6).join("; ")}${differences.length > 6 ? `; and ${differences.length - 6} more` : ""}). Bring the schema to v${spec.version}'s, then adopt it`
       })
     }
-  })
-
-/** Bring storage made by earlier previews to the current form: index-backed rules, the row sequence. */
-const upgradeStorage = (spec: SpecSnapshot) =>
-  Effect.gen(function*() {
-    const changes = yield* upgradeIndexRules(spec)
-    return [...changes, ...(yield* ensureRowOrder(spec))]
   })
 
 /** The columns rows are written to: spec_version and created_seq take their defaults. */
@@ -757,8 +697,6 @@ export interface MigrationPlan {
   readonly locked: boolean
   /** The data had no version stamp and an adapter identified its version (it is stamped when applied). */
   readonly adopted: boolean
-  /** What bringing storage made by an earlier preview to the current form changed (when applied). */
-  readonly storage?: ReadonlyArray<string>
   /** New rows the data step inserts (from repairs and timers), by entity. */
   readonly inserted: Readonly<Record<string, number>>
 }
@@ -791,7 +729,13 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
       const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
       if (verdict.kind === "refuse") return yield* new MigrationError({ message: `Refusing to migrate: ${verdict.reason}` })
       if (verdict.kind === "fresh") return yield* new MigrationError({ message: "The database is empty: nothing to migrate" })
-      if (verdict.kind === "current") return yield* new MigrationError({ message: `The database is already at v${current.version}` })
+      if (verdict.kind === "current") {
+        if (!verdict.adopted) yield* requireCurrentFormat(current, false)
+        return yield* new MigrationError({ message: `The database is already at v${current.version}` })
+      }
+      // Before anything else: storage 0.1.0 does not upgrade is refused (adopted data is checked when applied).
+      const stored = history.snapshots.find((x) => x.version === verdict.from)
+      if (!verdict.adopted && stored) yield* requireCurrentFormat(stored, false)
       const steps = yield* validatePath(target, history, verdict.from)
       const oldSpec = steps[0]!.from
       const loaded = yield* loadWorld(oldSpec, history)
@@ -891,11 +835,8 @@ const renamedBefore = (step: MigrationPlan["steps"][number]): Store => ({
  * explicit marker (a COMMENT, VERSIONED_NOT_NULL), which follows the check
  * through table and column renames. A check on a column that is now optional,
  * or gone, is dropped; nothing else is ever dropped here, and only the table
- * of this name in the current schema is looked at. Checks made before the
- * marker existed are adopted when they carry no comment at all and have
- * exactly the engine's shape: the name `…_v<N>_not_null`, the definition
- * `spec_version < N OR <col> IS NOT NULL` with the same N, on exactly those
- * two columns. A check with any other comment is never touched.
+ * of this name in the current schema is looked at. A check without the
+ * marker is never touched, whatever it looks like.
  */
 const reconcileVersionedChecks = (spec: SpecSnapshot) =>
   Effect.gen(function*() {
@@ -914,14 +855,8 @@ const reconcileVersionedChecks = (spec: SpecSnapshot) =>
         const columns = k.columns.split(",").filter((x) => x !== "spec_version")
         if (columns.length !== 1 || !k.columns.split(",").includes("spec_version")) continue
         const column = columns[0]!
-        // A check with any other comment is someone's own, whatever it looks like: never adopted.
-        if (k.mark !== null && k.mark !== n.versionedNotNull) continue
-        if (k.mark === null) {
-          const named = /_v(\d+)_not_null$/.exec(k.conname)
-          const shaped = /^CHECK \(\(\(spec_version < (\d+)\) OR \((\w+|"[^"]+") IS NOT NULL\)\)\)$/.exec(k.def)
-          if (!named || !shaped || named[1] !== shaped[1] || shaped[2]!.replace(/^"(.*)"$/, "$1") !== column) continue
-          yield* run(`COMMENT ON CONSTRAINT "${k.conname}" ON "${table}" IS '${n.versionedNotNull}'`)
-        }
+        // Only Ontic's own (marked) checks; any other is someone's, whatever it looks like.
+        if (k.mark !== n.versionedNotNull) continue
         if (!required.has(column)) yield* run(`ALTER TABLE "${table}" DROP CONSTRAINT "${k.conname}"`)
       }
     }
@@ -1009,8 +944,10 @@ const applyPlanned = (target: Ontology, history: SpecHistory, options: Migration
           message: `Migration v${plan.from}→v${plan.to} drops tables that objects Ontic does not own depend on: ${dependents.join("; ")}. Ontic never drops what it does not own: drop or change those objects first`
         })
       }
-      const storage = yield* upgradeStorage(plan.steps[0]!.from)
-      if (plan.adopted) yield* verifyAdoption(plan.steps[0]!.from)
+      if (plan.adopted) {
+        yield* verifyAdoption(plan.steps[0]!.from)
+        yield* requireCurrentFormat(plan.steps[0]!.from, true)
+      }
       if (plan.report.problems.length > 0) {
         return yield* new MigrationError({
           message: `Migration v${plan.from}→v${plan.to} refused: the migrated data breaks ${plan.report.problems.length} rule(s) of v${plan.to}: ${plan.report.problems.slice(0, 5).map((p) => p.message).join("; ")}`,
@@ -1050,7 +987,7 @@ const applyPlanned = (target: Ontology, history: SpecHistory, options: Migration
         while (i < want.length && want[i] === got[i]) i++
         return yield* new MigrationError({ message: `Migration v${plan.from}→v${plan.to} rolled back: the stored data read back differs from the plan near …${got.slice(Math.max(0, i - 80), i + 80)}…` })
       }
-      return storage.length ? { ...plan, storage } : plan
+      return plan
     }))
   }).pipe(Effect.mapError(fail))
 
@@ -1129,9 +1066,8 @@ export const startup = (o: Ontology, options: StartupOptions) =>
           return { kind: "fresh", seeded: options.seed !== undefined } as StartupResult
         }
         case "current": {
-          const storage = yield* upgradeStorage(current)
-          if (storage.length) yield* Effect.logInfo(`Storage upgraded: ${storage.join("; ")}`)
           if (verdict.adopted) yield* verifyAdoption(current)
+          yield* requireCurrentFormat(current, verdict.adopted)
           const { store } = yield* loadWorld(current, options.history)
           const view = viewOf(o, store)
           const problems = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]
@@ -1144,8 +1080,8 @@ export const startup = (o: Ontology, options: StartupOptions) =>
             yield* setMeta("spec_hash", current.hash)
             for (const key of options.adopt?.forget ?? []) yield* run(`DELETE FROM ${n.meta} WHERE key = $1`, [key])
           }
-          // The schedule of pending timers matches the data (adopted data, or a preview database, may
-          // have none); written as a diff, so nothing is written when it already does.
+          // The schedule of pending timers matches the data (adopted data may have none); written as a
+          // diff, so nothing is written when it already does.
           yield* saveSchedule(o, store)
           return { kind: "current", stamped: verdict.adopted } as StartupResult
         }
@@ -1193,13 +1129,13 @@ export const createSchema = (target: Ontology) =>
     for (const statement of ddl(target, n).statements) yield* run(statement)
     yield* setMeta("spec_version", String(snapshot(target).version))
     yield* setMeta("spec_hash", snapshot(target).hash)
+    yield* setMeta("lock_key", String(n.lockKey))
   })
 
 // ---------------------------------------------------------------- reading a plan
 
 export const formatPlan = (plan: MigrationPlan): string => {
   const lines: Array<string> = [`Migration v${plan.from} → v${plan.to}`, ``]
-  if (plan.storage?.length) lines.push(`Storage upgraded:`, ...plan.storage.map((c) => `  ${c}`), ``)
   lines.push(`Spec changes:`)
   for (const c of plan.changes) lines.push(`  [${c.class}] ${c.subject}: ${c.detail}`)
   lines.push(``, `Data:`)
@@ -1227,32 +1163,8 @@ class DryRunDone extends Schema.TaggedError<DryRunDone>()("DryRunDone", {
   applied: Schema.Boolean,
   error: Schema.optional(Schema.String),
   plan: Schema.optional(Schema.Unknown),
-  upToDate: Schema.optional(Schema.Boolean),
-  storage: Schema.optional(Schema.Array(Schema.String))
+  upToDate: Schema.optional(Schema.Boolean)
 }) {}
-
-/**
- * Bring storage made by an earlier preview to the current form (rule
- * constraints, the row sequence, the lock key), in its own transaction under
- * the lock, on a database already at the current version. A database at an
- * older version is left alone: its migration upgrades the storage inside its
- * own transaction, so a refused migration changes nothing. Returns what
- * changed (nothing when the storage is current or the version older).
- */
-export const upgradeStorageTo = (target: Ontology, history: SpecHistory, options: MigrationOptions = {}) =>
-  Effect.gen(function*() {
-    const sql = yield* SqlClient.SqlClient
-    yield* ownTransaction("apply")
-    return yield* sql.withTransaction(Effect.gen(function*() {
-      yield* lock
-      const current = snapshot(target)
-      const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
-      // Only at the current version: a migration upgrades the storage inside its own transaction, so a refused one changes nothing.
-      if (verdict.kind !== "current" || verdict.adopted) return [] as ReadonlyArray<string>
-      yield* checkLockKey(true)
-      return yield* upgradeStorage(current)
-    }))
-  }).pipe(Effect.mapError(fail))
 
 /**
  * The dry run: plan, then run the whole migration (structural SQL, data
@@ -1268,17 +1180,14 @@ export const dryRunMigration = (target: Ontology, history: SpecHistory, options:
       // Planned once, under the lock; that plan is applied and reported (same clock reading, same ids).
       yield* lock
       yield* checkLockKey(true)
-      // At the current version there is nothing to migrate; storage made by an earlier preview is upgraded.
+      // At the current version there is nothing to migrate (storage 0.1.0 does not upgrade is refused).
       const current = snapshot(target)
       const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
       if (verdict.kind === "current" && !verdict.adopted) {
-        const upgraded = yield* Effect.exit(upgradeStorage(current))
-        return yield* new DryRunDone({
-          applied: upgraded._tag === "Success",
-          upToDate: true,
-          error: `The database is already at v${current.version}`,
-          ...(upgraded._tag === "Success" ? { storage: upgraded.value } : { error: describeError(Cause.squash(upgraded.cause)) })
-        })
+        const format = yield* Effect.exit(requireCurrentFormat(current, false))
+        return yield* new DryRunDone(format._tag === "Success"
+          ? { applied: true, upToDate: true, error: `The database is already at v${current.version}` }
+          : { applied: false, error: describeError(Cause.squash(format.cause)) })
       }
       const plan = yield* Effect.exit(planMigration(target, history, options))
       if (plan._tag === "Failure") return yield* new DryRunDone({ applied: false, error: describeError(Cause.squash(plan.cause)) })
@@ -1295,8 +1204,7 @@ export const dryRunMigration = (target: Ontology, history: SpecHistory, options:
         applied: done.applied,
         ...(done.error ? { error: done.error } : {}),
         ...(done.plan ? { plan: done.plan as MigrationPlan } : {}),
-        ...(done.upToDate ? { upToDate: true } : {}),
-        ...(done.storage ? { storage: done.storage } : {})
+        ...(done.upToDate ? { upToDate: true } : {})
       }
     }
     return { applied: false, error: exit._tag === "Failure" ? describeError(Cause.squash(exit.cause)) : "the dry run did not roll back" }

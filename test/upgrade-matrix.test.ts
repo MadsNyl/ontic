@@ -35,7 +35,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect, Exit, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { appendFileSync } from "node:fs"
-import { catalogOf, DbLive, freshCatalogOf, historyOf, probeVersionedChecks, resetSchema } from "./support.ts"
+import { catalogOf, DbLive, freshCatalogOf, historyOf, N, probeVersionedChecks, resetSchema } from "./support.ts"
 
 const CASES = Number(process.env["ONTIC_MATRIX_CASES"] ?? (process.env["ONTIC_TEST_DATABASE_URL"] ? 30 : 60))
 const debug = (line: string) => {
@@ -273,7 +273,7 @@ const install = (o: Ontology, store?: Store, now = NOW) =>
     for (const statement of ddl(o).statements) yield* sql.unsafe(statement)
     const world = store ?? buildSeed(o, o.seeds["start"]!).store
     yield* sql.withTransaction(writeWorld(snapshot(o), undefined, world))
-    for (const [k, v] of [["now", String(now)], ["seq", String(world.seq)], ["spec_version", String(o.version)], ["spec_hash", snapshot(o).hash]] as const) {
+    for (const [k, v] of [["now", String(now)], ["seq", String(world.seq)], ["spec_version", String(o.version)], ["spec_hash", snapshot(o).hash], ["lock_key", String(N.lockKey)]] as const) {
       yield* sql.unsafe(`INSERT INTO ontic_meta (key, value) VALUES ($1, $2)`, [k, v])
     }
   })

@@ -21,16 +21,14 @@ application, whatever the number of processes.
 ## Permissions
 
 The engine needs to create and alter the spec's tables (it creates the
-schema of an empty database and runs migrations). Three steps also need
-**CREATE on the database**: adopting unstamped data, keeping tables found in
-an unstamped database, and upgrading storage made by the 0.1.0 preview when
-it replaces a rule's index or constraint (at startup, by `ontic migrate`, or
-inside a migration). Each compares what is in the database with what Ontic
-generates, built in a scratch schema that is created and rolled back inside
-the transaction. Without the permission they fail with an error that says
-so (`CatalogPermission`); grant it, or run that one startup or `ontic
-migrate` as a role that has it. Storage that is already current needs no
-scratch schema.
+schema of an empty database and runs migrations). Two checks also need
+**CREATE on the database**: adopting unstamped data, and keeping tables
+found in an unstamped database. Both compare the tables with a fresh install
+made in a scratch schema that is created and rolled back inside the
+transaction. Without the permission they fail with an error that says so
+(`CatalogPermission`); grant it, or run that one startup as a role that has
+it. The check that a stamped database is in 0.1.0's format reads the
+catalog only and needs no extra permission.
 
 ## Other limits
 
@@ -38,10 +36,9 @@ scratch schema.
 - Repairs and gate 2 use the executable spec, which exists only for the
   running version: a chain is crossed in one go only when its earlier steps
   need no repair; otherwise upgrade stepwise.
-- An upcast backfill sees today's values of mutable rows. For steps applied by
-  the 0.1.0 preview (which recorded no row-sequence boundary), which mutable
-  rows existed is judged by creation time, so a row created at the step's
-  instant counts as existing then.
+- An upcast backfill sees today's values of mutable rows.
+- Databases created by the unreleased pre-0.1.0 preview are refused, not
+  upgraded: recreate them, or adopt their data.
 - A migration that drops an entity drops its table without CASCADE and refuses
   while objects Ontic does not own (views, foreign keys of other tables)
   depend on it: drop or change them first.

@@ -19,7 +19,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -29,6 +29,7 @@ import { type LoadedConfig, loadConfig } from "../src/cli/config.ts"
 import { ddl, names, pgliteLayer, postgresLayer, setMeta, type Store, timersDdl, withStorage, writeWorld } from "./lib.ts"
 import { v1, v1World } from "./support.ts"
 import example from "../examples/library/ontic.config.ts"
+import { tempDir } from "./temp.ts"
 
 /**
  * `postgresLayer` as the CLI builds it, with a hook a test can set to see (and act on) every URL the
@@ -90,7 +91,7 @@ const installV1 = Effect.gen(function*() {
     for (const statement of ddl(v1, n).statements) yield* sql.unsafe(statement)
     const store: Store = { seq: world.seq, tables: new Map(Object.entries(world.tables).map(([e, rows]) => [e, new Map(rows.map((r) => [r.id, r]))])) }
     yield* writeWorld(v1, undefined, store)
-    for (const [key, value] of [["spec_version", "1"], ["spec_hash", v1.hash], ["now", String(world.now)], ["seq", String(world.seq)]] as const) yield* setMeta(key, value)
+    for (const [key, value] of [["spec_version", "1"], ["spec_hash", v1.hash], ["now", String(world.now)], ["seq", String(world.seq)], ["lock_key", String(n.lockKey)]] as const) yield* setMeta(key, value)
     yield* sql.unsafe(timersDdl(n))
     for (const d of world.schedule) yield* sql.unsafe(`INSERT INTO ${n.timers} VALUES ($1, $2, $3, $4)`, [d.timer, d.entity, d.id, d.at])
   }))
@@ -103,14 +104,14 @@ const versionOf = async (layer: ReturnType<typeof pgliteLayer>) =>
 
 let pristine: string
 beforeAll(async () => {
-  pristine = join(mkdtempSync(join(tmpdir(), "ontic-flags-")), "data")
+  pristine = join(tempDir("ontic-flags-"), "data")
   await Effect.runPromise(installV1.pipe(Effect.provide(pgliteLayer({ dataDir: pristine })), Effect.orDie))
 })
 /** The three ways to run `ontic migrate` on a directory. */
 const MODES: ReadonlyArray<ReadonlyArray<string>> = [["migrate"], ["migrate", "--dry-run"], ["migrate", "--dry-run", "--disposable"]]
 
 const copyOfV1 = () => {
-  const dir = join(mkdtempSync(join(tmpdir(), "ontic-flags-")), "data")
+  const dir = join(tempDir("ontic-flags-"), "data")
   cpSync(pristine, dir, { recursive: true })
   return dir
 }
