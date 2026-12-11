@@ -170,7 +170,7 @@ export const migrationSql = (oldSpec: SpecSnapshot, newSpec: SpecSnapshot, m: Mi
   const appendOnly = new Set(target.tables.filter((t) => t.appendOnly).map((t) => t.name))
   const fresh = new Set(target.tables.filter((t) => !renamedTables.has(t.entity)).map((t) => t.name))
   const create = target.constraints.filter((c) => !kept.has(c.name))
-  for (const c of [...create.filter((c) => c.name.endsWith("_fk")), ...create.filter((c) => !c.name.endsWith("_fk"))]) {
+  for (const c of [...create.filter((c) => c.references !== undefined), ...create.filter((c) => c.references === undefined)]) {
     after.push(appendOnly.has(c.table) && !fresh.has(c.table) && c.create.includes(" CHECK (") ? guarded(c.create, newSpec.version) : c.create)
     if (c.mark) after.push(c.mark)
   }

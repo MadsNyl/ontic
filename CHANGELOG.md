@@ -88,6 +88,7 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 
 - **Databases made by the unreleased pre-0.1.0 preview are not supported.** The preview was never published, and 0.1.0 has no code to upgrade its storage. A stamped database whose Ontic bookkeeping is not in 0.1.0's format (no recorded `lock_key`, no `<prefix>_row_seq`, an entity table without `created_seq`, a unique or no-overlap rule whose constraint is missing or lacks Ontic's marker) is refused at startup and by `ontic migrate` in every mode, before anything changes, with a message saying it was created by an unreleased preview: recreate it, or adopt its data with 0.1.0's adoption path. The check reads the catalog only (no scratch schema, no CREATE). Adoption refuses tables whose rule constraints lack the marker.
 - `ontic migrate` is one transaction: at the current version it checks the storage and writes nothing.
+- Fresh installs and migrations tell foreign keys, append-only triggers and rules apart by what they are, not by name, so a rule named e.g. `dedupeFk` gets Ontic's marker like any other.
 - Versioned NOT NULL checks without Ontic's marker are never adopted by their shape: Ontic changes only the ones it marked.
 - Every test removes what it creates (temp directories through `test/temp.ts`; Postgres databases and schemas in `finally`/`ensuring`); a global setup gives each run its own temp root and fails the run if anything is left in it or on the test Postgres.
 

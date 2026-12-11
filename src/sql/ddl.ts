@@ -64,6 +64,8 @@ export interface ConstraintDef {
   readonly index?: boolean
   /** The statement that marks it as Ontic's (a COMMENT), run after `create`. */
   readonly mark?: string
+  /** The append-only trigger of its table (created right after the table). */
+  readonly trigger?: boolean
 }
 
 export interface TableDef {
@@ -145,6 +147,7 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
       constraints.push({
         name: `${t}_append_only`,
         table: t,
+        trigger: true,
         create: `CREATE TRIGGER ${ident(`${t}_append_only`)} BEFORE UPDATE OR DELETE ON ${ident(t)} FOR EACH ROW EXECUTE FUNCTION ${n.appendOnlyFunction}();`,
         drop: `DROP TRIGGER IF EXISTS ${ident(`${t}_append_only`)} ON ${ident(t)};`
       })
@@ -292,12 +295,13 @@ export const ddl = (spec: SpecShape, n: Names = names()): DdlReport => {
   const separate = schema.constraints.filter((c) => !c.inline)
   for (const table of schema.tables) {
     statements.push(createTableSql(schema, table))
-    const trigger = separate.find((c) => c.name === `${table.name}_append_only`)
+    const trigger = separate.find((c) => c.trigger === true && c.table === table.name)
     if (trigger) statements.push(trigger.create)
   }
   // Foreign keys first (they only need the tables), then indexes and table-level rules in declaration order.
-  for (const c of separate) if (c.name.endsWith("_fk")) statements.push(c.create)
-  for (const c of separate) if (!c.name.endsWith("_fk") && !c.name.endsWith("_append_only")) statements.push(c.create, ...(c.mark ? [c.mark] : []))
+  // Classified by what they are, never by name: a rule may be called `dedupe_fk`.
+  for (const c of separate) if (c.references !== undefined) statements.push(c.create, ...(c.mark ? [c.mark] : []))
+  for (const c of separate) if (c.references === undefined && c.trigger !== true) statements.push(c.create, ...(c.mark ? [c.mark] : []))
   return {
     sql: [`-- Generated from the ${schema.name} ontology (version ${schema.version}). Do not edit.`, ...statements].join("\n\n") + "\n",
     statements,
