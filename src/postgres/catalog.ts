@@ -23,9 +23,10 @@ const VERSIONED = /^CHECK \(\(\(spec_version < (\d+)\) OR \((.*) IS NOT NULL\)\)
  * The catalog of `tables` in the current schema. Versioned checks on
  * append-only tables (`spec_version < N OR …`, from migrations) are read as
  * what they enforce for rows of `version`: a required column, or the plain
- * CHECK. With `ignoreVersionColumn`, append-only tables' `spec_version`
- * columns are left out (data written before rows were stamped lacks them; a
- * migration adds them).
+ * CHECK. Triggers are read with whether they are enabled and the body of the
+ * function they run. (`ignoreVersionColumn` is read by
+ * `freshInstallDifferences`: a spec_version column may be missing, but when
+ * it is there it must be a fresh install's.)
  */
 export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly version?: number; readonly ignoreVersionColumn?: boolean } = {}) =>
   Effect.gen(function*() {
@@ -51,9 +52,11 @@ export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly ver
        WHERE ${app} AND NOT x.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = x.indexrelid)`,
       [list]
     )
-    const triggers = yield* q<{ t: string; name: string; def: string }>(
-      `SELECT c.relname AS t, g.tgname AS name, pg_get_triggerdef(g.oid) AS def
-       FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${app} AND NOT g.tgisinternal`,
+    // A trigger as it fires: its definition, whether it is enabled, and the body of the function it runs.
+    const triggers = yield* q<{ t: string; name: string; def: string; enabled: string; body: string }>(
+      `SELECT c.relname AS t, g.tgname AS name, pg_get_triggerdef(g.oid) AS def, g.tgenabled::text AS enabled, md5(p.prosrc) AS body
+       FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = g.tgfoid
+       WHERE ${app} AND NOT g.tgisinternal`,
       [list]
     )
     const version = options.version ?? Number.POSITIVE_INFINITY
@@ -69,12 +72,12 @@ export const catalogOf = (tables: ReadonlyArray<string>, options: { readonly ver
     const sorted = (xs: ReadonlyArray<string>) => [...xs].sort()
     const local = (def: string) => def.replace(/ ON \w+\./, " ON ").replace(/FUNCTION \w+\./, "FUNCTION ")
     return {
-      columns: sorted(columns.filter((c) => !(options.ignoreVersionColumn && c.c === "spec_version")).map((c) =>
+      columns: sorted(columns.map((c) =>
         `${c.t}.${c.c} ${c.type}${c.nn || required.has(`${c.t}.${c.c}`) ? " NOT NULL" : ""}${c.def ? ` DEFAULT ${c.def}` : ""}`
       )),
       constraints: sorted(constraints.filter((k) => !(VERSIONED.test(k.def) && binding(k.def))).map((k) => `${k.t} ${k.name} ${k.type} ${unguard(k.def)}`)),
       indexes: sorted(indexes.map((i) => `${i.t} ${i.name} ${local(i.def)}`)),
-      triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${local(g.def)}`))
+      triggers: sorted(triggers.map((g) => `${g.t} ${g.name} ${local(g.def)} (${g.enabled === "D" ? "disabled" : "enabled"}, function body ${g.body})`))
     } satisfies Catalog
   })
 
@@ -128,12 +131,15 @@ const describe = (e: unknown): string => {
 const shapeName = (spec: SpecShape) => ("glossary" in spec ? `${spec.name} v${spec.version ?? 1}` : `${spec.name} v${spec.version}`)
 
 /** What one catalog has that the other does not, as readable lines (empty when they enforce the same). */
-export const catalogDifferences = (actual: Catalog, fresh: Catalog): Array<string> => {
+export const catalogDifferences = (actual: Catalog, fresh: Catalog, options: { readonly mayLack?: (line: string) => boolean } = {}): Array<string> => {
   const out: Array<string> = []
   for (const part of ["columns", "constraints", "indexes", "triggers"] as const) {
     const a = new Set(actual[part])
     const f = new Set(fresh[part])
-    for (const x of fresh[part]) if (!a.has(x)) out.push(`missing ${part.replace(/s$/, "")}: ${x}`)
+    // What the database may lack (spec_version on data from before rows were stamped) is not missing,
+    // but when it is there it must be exactly what a fresh install has.
+    const present = (x: string) => actual[part].some((y) => y.split(" ")[0] === x.split(" ")[0])
+    for (const x of fresh[part]) if (!a.has(x) && !(options.mayLack?.(x) && !present(x))) out.push(`missing ${part.replace(/s$/, "")}: ${x}`)
     for (const x of actual[part]) if (!f.has(x)) out.push(`unexpected ${part.replace(/s$/, "")}: ${x}`)
   }
   return out
@@ -146,5 +152,6 @@ export const freshInstallDifferences = (spec: SpecShape, options: { readonly ver
     const tables = schemaOf(spec, n).tables.map((t) => t.name)
     const actual = yield* catalogOf(tables, options)
     const fresh = yield* freshCatalogOf(spec, options)
-    return catalogDifferences(actual, fresh)
+    // Data written before rows were stamped may lack spec_version on append-only tables (a migration adds it).
+    return catalogDifferences(actual, fresh, options.ignoreVersionColumn ? { mayLack: (line) => /^\S+\.spec_version /.test(line) } : {})
   })
