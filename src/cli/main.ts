@@ -4,13 +4,15 @@
  *
  *   lint                    the ladder lint, every migration's coverage, the snapshot and fingerprints of this version
  *   scenarios               play every scenario
- *   explore | walk          bounded model checker | random walks (--seed, --depth, --max, --samples, --actions)
+ *   explore | walk          bounded model checker | random walks (see COMMANDS for each one's flags)
  *   snapshot                write <snapshots>/v<version>.json and fingerprints.json for the current spec
  *   diff [old] [new]        classify what changed between two versions (numbers, snapshot paths, or "current")
  *   dump --seed s --steps f --out o   play steps (JSON, scenario format) and write the world as data
  *   migrate [--dry-run [--disposable]] [--db dir]   bring a database to the current version
  *
- * Options: --config <file> (default ontic.config.ts).
+ * Options: --config <file> (default ontic.config.ts), read by bin.ts. Every argument is checked
+ * against COMMANDS before anything runs: an unknown flag, a missing or malformed value, an extra
+ * argument or an invalid combination is reported, and nothing is run.
  */
 import { DateTime } from "effect"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -25,21 +27,117 @@ import type { Scenario } from "../define.ts"
 import { snapshot, snapshotFindings, type SpecSnapshot } from "../version.ts"
 import { type LoadedConfig, loadHistory, snapshotFileFindings } from "./config.ts"
 
-/** Flags that take a value; every other flag stands alone. */
-const VALUED = new Set(["--seed", "--depth", "--max", "--actions", "--walks", "--length", "--rng", "--ticks", "--samples", "--steps", "--out", "--db", "--config"])
+type Flag =
+  | { readonly kind: "switch" }
+  | { readonly kind: "text"; readonly value: string }
+  | { readonly kind: "count" | "integer" | "fraction"; readonly value: string }
 
-/** Run one command; resolves to whether it succeeded. */
+const SWITCH: Flag = { kind: "switch" }
+const text = (value: string): Flag => ({ kind: "text", value })
+const count: Flag = { kind: "count", value: "<n>" }
+
+interface Command {
+  readonly flags: Readonly<Record<string, Flag>>
+  /** How many positional arguments it takes, and what they are. */
+  readonly positionals?: { readonly max: number; readonly names: string }
+  /** Combinations it refuses, given the flags present. */
+  readonly check?: (has: (flag: string) => boolean) => ReadonlyArray<string>
+}
+
+const EXPLORE: Command = {
+  flags: { "--seed": text("<seed>"), "--depth": count, "--max": count, "--actions": text("<a,b,...>"), "--samples": count, "--rng": { kind: "integer", value: "<n>" } },
+  check: (has) => (has("--rng") && !has("--samples") ? ["--rng needs --samples (it seeds the sampled inputs)"] : [])
+}
+
+/** Every command and the arguments it takes. */
+export const COMMANDS: Readonly<Record<string, Command>> = {
+  lint: { flags: {} },
+  scenarios: { flags: {} },
+  explore: EXPLORE,
+  walk: { flags: { "--seed": text("<seed>"), "--walks": count, "--length": count, "--rng": { kind: "integer", value: "<n>" }, "--ticks": { kind: "fraction", value: "<0..1>" }, "--samples": count } },
+  snapshot: { flags: { "--accept-code-changes": SWITCH } },
+  diff: { flags: { "--raw": SWITCH }, positionals: { max: 2, names: "[old] [new]" } },
+  dump: { flags: { "--seed": text("<seed>"), "--steps": text("<file>"), "--out": text("<file>") }, check: (has) => (has("--steps") ? [] : ["`ontic dump` needs --steps <file>"]) },
+  migrate: {
+    flags: { "--dry-run": SWITCH, "--disposable": SWITCH, "--db": text("<dir>") },
+    check: (has) => (has("--disposable") && !has("--dry-run") ? ["--disposable needs --dry-run (it runs the dry run on a copy; alone it would apply)"] : [])
+  },
+  all: EXPLORE
+}
+
+/** The flags a command takes, as its usage shows them. */
+export const flagsOf = (command: string): string =>
+  Object.entries(COMMANDS[command]?.flags ?? {}).map(([name, f]) => (f.kind === "switch" ? name : `${name} ${f.value}`)).join(", ")
+
+export interface ParsedArgs {
+  readonly flags: ReadonlyMap<string, string | true>
+  readonly positional: ReadonlyArray<string>
+}
+
+/** Every argument of `ontic <command> ...args` checked against COMMANDS; the errors, or what was given. */
+export const parseArgs = (command: string, args: ReadonlyArray<string>): { readonly errors: ReadonlyArray<string> } | ParsedArgs => {
+  const spec = COMMANDS[command]
+  if (!spec) return { errors: [`Unknown command ${command}. Commands: ${Object.keys(COMMANDS).join(", ")}`] }
+  const errors: Array<string> = []
+  const flags = new Map<string, string | true>()
+  const positional: Array<string> = []
+  const valid = flagsOf(command)
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (!a.startsWith("--")) {
+      positional.push(a)
+      continue
+    }
+    const flag = spec.flags[a]
+    if (!flag) {
+      const [name] = a.split("=")
+      const hint = a.includes("=") && spec.flags[name!] ? `; write ${name} <value>, with a space` : ""
+      errors.push(`unknown flag ${a} for \`ontic ${command}\` (${valid ? `valid: ${valid}` : "it takes no flags"})${hint}`)
+      continue
+    }
+    if (flags.has(a)) errors.push(`${a} is given twice`)
+    if (flag.kind === "switch") {
+      flags.set(a, true)
+      continue
+    }
+    const value = args[i + 1]
+    if (value === undefined || value.startsWith("--")) {
+      errors.push(`${a} needs a value (${a} ${flag.value})`)
+      continue
+    }
+    i++
+    if (flag.kind === "count" && !/^\d+$/.test(value)) errors.push(`${a} needs a whole number, not ${JSON.stringify(value)}`)
+    else if (flag.kind === "integer" && !(/^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)))) errors.push(`${a} needs a whole number, not ${JSON.stringify(value)}`)
+    else if (flag.kind === "fraction" && !(/^(\d+(\.\d*)?|\.\d+)$/.test(value) && Number(value) <= 1)) errors.push(`${a} needs a number from 0 to 1, not ${JSON.stringify(value)}`)
+    flags.set(a, value)
+  }
+  const max = spec.positionals?.max ?? 0
+  for (const extra of positional.slice(max)) {
+    errors.push(`unexpected argument ${JSON.stringify(extra)} for \`ontic ${command}\` (${max ? `it takes at most ${max}: ${spec.positionals!.names}` : "it takes none"})`)
+  }
+  if (!errors.length) errors.push(...(spec.check?.((f) => flags.has(f)) ?? []))
+  return errors.length ? { errors } : { flags, positional }
+}
+
+/** Run one command; resolves to whether it succeeded. Nothing runs unless every argument is valid. */
 export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig): Promise<boolean> => {
   const [command = "lint", ...args] = argv
+  const parsed = parseArgs(command, args)
+  if ("errors" in parsed) {
+    for (const e of parsed.errors) console.log(`✗ ${e}`)
+    console.log(`nothing was run`)
+    return false
+  }
+  const has = (name: string) => parsed.flags.has(`--${name}`)
   const flag = (name: string, fallback: number) => {
-    const i = args.indexOf(`--${name}`)
-    return i >= 0 ? Number(args[i + 1]) : fallback
+    const value = parsed.flags.get(`--${name}`)
+    return typeof value === "string" ? Number(value) : fallback
   }
   const arg = (name: string, fallback: string) => {
-    const i = args.indexOf(`--${name}`)
-    return i >= 0 ? args[i + 1]! : fallback
+    const value = parsed.flags.get(`--${name}`)
+    return typeof value === "string" ? value : fallback
   }
-  const positional = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUED.has(args[i - 1]!)))
+  const positional = parsed.positional
   const spec = config.spec
   const dir = config.snapshotDir
   const fingerprintsFile = join(dir, "fingerprints.json")
@@ -140,10 +238,10 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
       return false
     }
     const t = performance.now()
-    const inputs = args.includes("--samples") ? { inputs: { samples: flag("samples", 2), rng: flag("rng", 7) } } : {}
+    const inputs = has("samples") ? { inputs: { samples: flag("samples", 2), rng: flag("rng", 7) } } : {}
     const report = command === "walk"
       ? randomWalks(spec, seed, { walks: flag("walks", 200), length: flag("length", 40), seed: flag("rng", 7), tickBias: flag("ticks", 0.15), ...inputs })
-      : explore(spec, seed, { depth: flag("depth", config.explore?.depth ?? 4), maxStates: flag("max", 200_000), ...(args.includes("--actions") ? { actions: arg("actions", "").split(",") } : {}), ...inputs })
+      : explore(spec, seed, { depth: flag("depth", config.explore?.depth ?? 4), maxStates: flag("max", 200_000), ...(has("actions") ? { actions: arg("actions", "").split(",") } : {}), ...inputs })
     console.log(`${report.mode} seed=${seed} depth=${report.depth}: ${report.states} states, ${report.transitions} transitions, ${report.attempted} attempts in ${Math.round(performance.now() - t)} ms${report.truncated ? " (truncated)" : ""}`)
     for (const ce of report.counterexamples) {
       failed = true
@@ -156,7 +254,7 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
   if (command === "snapshot") {
     // The old baseline is checked before it is replaced: code that changed without a new revision is
     // refused (--accept-code-changes records it anyway, for changes that do not change behaviour).
-    if (existsSync(fingerprintsFile) && !args.includes("--accept-code-changes")) {
+    if (existsSync(fingerprintsFile) && !has("accept-code-changes")) {
       const previous = JSON.parse(readFileSync(fingerprintsFile, "utf8")) as Fingerprints
       let found: Array<string> = []
       try {
@@ -191,7 +289,7 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     const from = readSnapshot(positional[0] ?? String(Math.max(1, snapshot(spec).version - 1)))
     const to = readSnapshot(positional[1] ?? "current")
     // --raw: the plain diff, before the migration's renames (shows renames as ambiguous changes).
-    const raw = args.includes("--raw")
+    const raw = has("raw")
     const m = h.migrations.find((x) => x.from === from.version && x.to === to.version)
     console.log(`${from.name} v${from.version} → v${to.version}${m && !raw ? ` (as renamed by the migration: ${m.description})` : raw ? " (raw: before any migration's renames)" : ""}`)
     const changes = diffSpecs(from, to, raw ? undefined : m)
@@ -234,12 +332,8 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
 
   if (command === "migrate") {
     const { runMigrate } = await import("./migrate.ts")
-    failed = !(await runMigrate(config, history(), { dryRun: args.includes("--dry-run"), disposable: args.includes("--disposable"), ...(args.includes("--db") ? { dataDir: arg("db", "") } : {}) }))
+    failed = !(await runMigrate(config, history(), { dryRun: has("dry-run"), disposable: has("disposable"), ...(has("db") ? { dataDir: arg("db", "") } : {}) }))
   }
 
-  if (!["lint", "all", "scenarios", "explore", "walk", "snapshot", "diff", "dump", "migrate"].includes(command)) {
-    console.log(`Unknown command ${command}. Commands: lint, scenarios, explore, walk, snapshot, diff, dump, migrate, all`)
-    return false
-  }
   return !failed
 }

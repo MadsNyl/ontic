@@ -1,30 +1,82 @@
 // @effect-diagnostics globalConsole:off
 /**
  * `ontic migrate [--dry-run [--disposable]] [--db <PGlite dir>]`: bring a
- * database to the current spec version. Postgres when the configured URL
- * variable (default DATABASE_URL) is set, else the PGlite directory given
- * (default: the config's `database.pglite`).
+ * database to the current spec version. The PGlite directory given by `--db`
+ * when there is one (it wins over the URL variable); else Postgres when the
+ * configured URL variable (default DATABASE_URL) is set; else the config's
+ * `database.pglite`. The output names the database it uses, and why.
  *
  * A dry run plans and then applies the whole migration (structural SQL,
  * data step, readback) inside a transaction that is always rolled back: it
  * touches nothing, and when it says the migration applies, the apply will
  * succeed on the same data. It still consumes sequence numbers (outbox ids)
  * on the real database, as rolled-back inserts do in Postgres; `--disposable`
- * validates on a copy instead and leaves nothing behind. A PGlite directory
- * that does not exist is refused (opening it would create a database).
+ * validates on a copy instead and leaves nothing behind (and says so, or
+ * names the copy it could not drop). A PGlite directory is copied only while
+ * no PGlite has it open. A PGlite directory that does not exist is refused
+ * (opening it would create a database).
  */
 import { Effect, type Layer } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { randomUUID } from "node:crypto"
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import type { SpecHistory } from "../migrate.ts"
-import { names } from "../sql/names.ts"
+import { type Names, names } from "../sql/names.ts"
 import { pgliteLayer, postgresLayer } from "../postgres/layers.ts"
 import { applyMigration, dryRunMigration, formatPlan, type MigrationOptions } from "../postgres/migrator.ts"
 import { withStorage } from "../postgres/storage.ts"
 import { at, type LoadedConfig } from "./config.ts"
+
+/** Postgres truncates longer identifiers (NAMEDATALEN - 1). */
+const MAX_IDENTIFIER_BYTES = 63
+
+const bytes = (s: string) => Buffer.byteLength(s, "utf8")
+
+/** A quoted identifier: any name, double quotes doubled. */
+export const quoteIdentifier = (name: string) => `"${name.replace(/"/g, `""`)}"`
+
+/**
+ * The name of a disposable copy of database `source`: the storage's dry-run name, with the source's
+ * part cut (at a character boundary) so the whole fits in 63 bytes; the prefix and the random suffix,
+ * which keep it apart from other copies, are kept whole.
+ */
+export const dryRunDatabaseName = (n: Names, source: string, suffix: string): string => {
+  const full = n.dryRunDatabase(source, suffix)
+  const over = bytes(full) - MAX_IDENTIFIER_BYTES
+  if (over <= 0) return full
+  let cut = ""
+  for (const ch of source) {
+    if (bytes(cut + ch) > bytes(source) - over) break
+    cut += ch
+  }
+  const bounded = n.dryRunDatabase(cut, suffix)
+  if (bytes(bounded) > MAX_IDENTIFIER_BYTES) throw new Error(`The disposable copy's name ${bounded} is longer than ${MAX_IDENTIFIER_BYTES} bytes`)
+  return bounded
+}
+
+/** What a database error says, from the innermost cause that has a message. */
+const describe = (e: unknown): string => {
+  const messages: Array<string> = []
+  for (let at: unknown = e, depth = 0; at && depth < 10; at = (at as { cause?: unknown }).cause, depth++) {
+    const message = (at as { message?: unknown }).message
+    if (typeof message === "string" && message) messages.push(message)
+  }
+  return messages.at(-1) ?? String(e)
+}
+
+/** Host, port and database of a Postgres URL, without its credentials. */
+const showUrl = (url: URL) => {
+  const path = url.pathname.replace(/^\//, "")
+  let database: string
+  try {
+    database = url.searchParams.get("dbname") ?? decodeURIComponent(path)
+  } catch {
+    database = path
+  }
+  return `${url.hostname}${url.port ? `:${url.port}` : ""}/${database}`
+}
 
 export const runMigrate = async (
   config: LoadedConfig,
@@ -53,52 +105,108 @@ export const runMigrate = async (
     Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: upToDate(e.message) }))
   )
 
-  const urlEnv = config.database?.urlEnv ?? "DATABASE_URL"
-  const url = process.env[urlEnv]
-  const dataDir = options.dataDir ?? (config.database?.pglite ? at(config.root, config.database.pglite) : undefined)
-  if (!url && (!dataDir || !existsSync(join(dataDir, "PG_VERSION")))) {
-    console.log(dataDir ? `There is no PGlite database at ${dataDir} (set ${urlEnv} for Postgres)` : `No database: set ${urlEnv}, give --db <PGlite dir>, or set database.pglite in the config`)
+  if (options.disposable && !options.dryRun) {
+    console.log(`--disposable needs --dry-run: nothing was run`)
     return false
+  }
+  const urlEnv = config.database?.urlEnv ?? "DATABASE_URL"
+  const url = process.env[urlEnv] || undefined
+  // An explicit --db wins over the URL variable; the config's directory is used only when neither is given.
+  const target: { readonly kind: "pglite"; readonly dir: string; readonly from: string } | { readonly kind: "postgres"; readonly url: string } | undefined =
+    options.dataDir !== undefined
+      ? { kind: "pglite", dir: resolve(options.dataDir), from: `--db${url ? `; ${urlEnv} is set and not used` : ""}` }
+      : url
+      ? { kind: "postgres", url }
+      : config.database?.pglite
+      ? { kind: "pglite", dir: at(config.root, config.database.pglite), from: `the config's database.pglite; ${urlEnv} is not set` }
+      : undefined
+  if (!target) {
+    console.log(`No database: give --db <PGlite dir>, set ${urlEnv}, or set database.pglite in the config`)
+    return false
+  }
+  if (target.kind === "pglite") {
+    if (!existsSync(join(target.dir, "PG_VERSION"))) {
+      console.log(`There is no PGlite database at ${target.dir} (${target.from})`)
+      return false
+    }
+    console.log(`Database: PGlite at ${target.dir} (${target.from})`)
+  } else {
+    let parsed: URL
+    try {
+      parsed = new URL(target.url)
+    } catch {
+      console.log(`${urlEnv} is not a URL (postgres://user@host:port/database)`)
+      return false
+    }
+    console.log(`Database: Postgres ${showUrl(parsed)} (from ${urlEnv})`)
   }
 
   if (options.dryRun && options.disposable) {
     // Validate by applying for real on a throwaway copy, so even what a rolled-back dry run leaves behind
     // (sequence numbers it consumed) is not left on the database.
-    if (!url) {
+    if (target.kind === "pglite") {
+      // PGlite writes postmaster.pid into its directory while it has it open (and removes it on close):
+      // files copied under a live writer are not a consistent database.
+      const lock = join(target.dir, "postmaster.pid")
+      const open = () => {
+        console.log(`${target.dir} is open (it has a postmaster.pid): stop the application that uses it, then run the dry run again. A process that ended without closing PGlite leaves the file behind too; remove it only when nothing has the directory open.`)
+        return false
+      }
+      if (existsSync(lock)) return open()
       const copy = join(mkdtempSync(join(tmpdir(), "ontic-dry-")), "data")
-      cpSync(dataDir!, copy, { recursive: true })
       try {
+        cpSync(target.dir, copy, { recursive: true })
+        // Opened while it was being copied: the copy cannot be trusted.
+        if (existsSync(lock) || existsSync(join(copy, "postmaster.pid"))) return open()
         const r = await runOn(apply, pgliteLayer({ dataDir: copy }))
-        console.log(`${r.text}\n\n${r.ok ? "Applied on a disposable copy" : "Failed on a disposable copy"} (${copy}, now removed); ${dataDir} is untouched.`)
+        console.log(`${r.text}\n\n${r.ok ? "Applied on a disposable copy" : "Failed on a disposable copy"} (${copy}, now removed); ${target.dir} is untouched.`)
         return r.ok
       } finally {
         rmSync(dirname(copy), { recursive: true, force: true })
       }
     }
     // Postgres: CREATE DATABASE … TEMPLATE …, from the `postgres` database; it needs no other session on the source.
-    const source = new URL(url)
-    const name = decodeURIComponent(source.pathname.replace(/^\//, ""))
-    const scratch = names(config.storage ?? {}).dryRunDatabase(name, randomUUID().slice(0, 8))
-    const admin = new URL(url)
-    admin.pathname = "/postgres"
-    const onAdmin = (statement: string) => runOn(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(statement).unprepared), postgresLayer(admin.toString()))
+    // The source's name as the server resolves it (the URL's path, a dbname parameter, or the default).
+    const current = await runOn(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<{ readonly name: string }>(`SELECT current_database() AS name`).unprepared), postgresLayer(target.url))
+    const name = current[0]!.name
+    const scratch = dryRunDatabaseName(names(config.storage ?? {}), name, randomUUID().slice(0, 8))
+    const on = (database: string) => {
+      const u = new URL(target.url)
+      u.searchParams.delete("dbname")
+      u.pathname = `/${encodeURIComponent(database)}`
+      return u.toString()
+    }
+    const onAdmin = (statement: string) => runOn(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(statement).unprepared), postgresLayer(on("postgres")))
     try {
-      await onAdmin(`CREATE DATABASE "${scratch}" TEMPLATE "${name}"`)
+      await onAdmin(`CREATE DATABASE ${quoteIdentifier(scratch)} TEMPLATE ${quoteIdentifier(name)}`)
     } catch (e) {
-      console.log(`Could not copy ${name} (another session is connected to it? stop the application first): ${String(e)}`)
+      console.log(`Could not copy ${name} (another session is connected to it? stop the application first): ${describe(e)}`)
       return false
     }
+    let result: { readonly text: string; readonly ok: boolean } | undefined
+    let failure: unknown
     try {
-      const copy = new URL(url)
-      copy.pathname = `/${scratch}`
-      const r = await runOn(apply, postgresLayer(copy.toString()))
-      console.log(`${r.text}\n\n${r.ok ? "Applied on a disposable copy" : "Failed on a disposable copy"} (${scratch}, now dropped); ${name} is untouched.`)
-      return r.ok
-    } finally {
-      await onAdmin(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined)
+      result = await runOn(apply, postgresLayer(on(scratch)))
+    } catch (e) {
+      failure = e
     }
+    let cleanup: string
+    let dropped = true
+    try {
+      await onAdmin(`DROP DATABASE IF EXISTS ${quoteIdentifier(scratch)}`)
+      cleanup = `dropped ${scratch}`
+    } catch (e) {
+      dropped = false
+      cleanup = `could not drop the disposable copy ${scratch}: ${describe(e)}. Drop it by hand: DROP DATABASE ${quoteIdentifier(scratch)};`
+    }
+    if (!result) {
+      console.log(`Failed on a disposable copy (${cleanup}); ${name} is untouched.`)
+      throw failure
+    }
+    console.log(`${result.text}\n\n${result.ok ? "Applied on a disposable copy" : "Failed on a disposable copy"} (${cleanup}); ${name} is untouched.`)
+    return result.ok && dropped
   }
-  const layer = url ? postgresLayer(url) : pgliteLayer({ dataDir: dataDir! })
+  const layer = target.kind === "postgres" ? postgresLayer(target.url) : pgliteLayer({ dataDir: target.dir })
   const result = await runOn(options.dryRun ? dryRun : apply, layer)
   console.log(result.text)
   return result.ok
