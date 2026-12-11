@@ -63,6 +63,21 @@ First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch 
 - `ontic migrate` warns when a PGlite directory has a `postmaster.pid` (another process may have it open) and goes ahead; the disposable dry run refuses it.
 - Adoption and the leftover-table check need CREATE on the database (they build a fresh install in a scratch schema); without it the error says so.
 
+**Confirming review** (fixed before release; each with a test on PGlite and Postgres 16)
+
+- A migration that drops an entity drops its table without CASCADE and, before anything changes, refuses while views or foreign keys Ontic does not own depend on it, naming them. No CASCADE is left in the code (the catalog check's scratch schema is rolled back in a savepoint).
+- Storage made by the preview is upgraded by what each object is (definition, and Ontic's new `<prefix>:rule` marker on rule constraints), planned in full first, refused when a needed name belongs to another object, and checked against a fresh install. The upgrade also runs from `ontic migrate` at the current version (new `upgradeStorageTo`; `--dry-run` lists it), tested on a fixture database made with the preview's own code.
+- The partial ledger skips `noOverlap` unless its whole key path is loaded; a key that does not resolve never collides with another; `disjoint` reports rows it could not compare in a new `partial` list; `Interpreter.execute` returns `skipped` and `partial`.
+- `ontic migrate` reads the pid in a PGlite `postmaster.pid`: a running process, PGlite's own placeholder or an unreadable file refuses every mode; only a pid of a process that is gone is warned about.
+- The CLI refuses empty values and counts that are not whole numbers from 1.
+- Ids holding U+0000 are refused; one id with an unsafe numeric suffix no longer resets the derived id sequence.
+- Startup writes the timer schedule (as a diff): data adopted at the current version had none.
+- The lock key is registered atomically under a bootstrap lock fixed by the prefix.
+- Adoption compares each trigger's enabled flag and function body, and `spec_version` when present.
+- `worldFromRows` and the ledger validate bookkeeping (times, state, seq); the lint reserves Ontic's columns (`reservedColumn`).
+- A typed refusal's data is stored in its Schema's encoded form, so `as` and `is` agree for transforming fields.
+- An effect's writes to other rows of its entity are drawn from every open state and counted as `write:` items (`Change.own` marks an action's own transition).
+
 **Planned for 0.2**: list and JSON fields with length rules; roles conditioned on the target row; read rules; idempotent actions (a no-op instead of a refusal); prefixed entity tables.
 
 **Breaking changes for users of the preview tarball**
@@ -84,3 +99,10 @@ Databases made with the preview are brought to the new form at startup (or by `o
 - `ViolationSchema.layer` is the literal union of layers (was `string`): a payload with another layer no longer decodes. `Refused.refusal` returns the schema's type.
 - `toMermaid` and `toGlossaryMarkdown` produce different text (see above); coverage items for state changes made through `writes` are `write:<action>:<entity>><state>`, no longer `move:`.
 - `ontic lint` no longer fails for a missing snapshot when the spec is not versioned (use `--strict` to keep the old behaviour).
+- Unique and no-overlap constraints carry a COMMENT (`<prefix>:rule`); preview databases get it at the storage upgrade.
+- A migration that drops an entity refuses while objects Ontic does not own depend on its table (it used to drop them with CASCADE).
+- `ontic migrate` and `migrate --dry-run` refuse a PGlite directory that is open or whose `postmaster.pid` cannot be judged (they used to warn and go ahead).
+- The CLI refuses empty flag values and counts below 1.
+- Violations of typed refusals carry their data encoded (`NumberFromString` fields as strings); read it through `refused.as(Class)`.
+- `checkLedger` returns `partial` as well; `upcastWorld` is unchanged. The ledger refuses rows whose `createdAt`, `stateEnteredAt` or `state` are malformed; the lint refuses fields stored in Ontic's columns (`createdSeq`, `specVersion`, ...).
+- Coverage counts a change into an action's to-state on another row as a `write:` item, no longer as `move:`.

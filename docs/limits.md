@@ -34,7 +34,13 @@ run that one startup as a role that has it.
 - Repairs and gate 2 use the executable spec, which exists only for the
   running version: a chain is crossed in one go only when its earlier steps
   need no repair; otherwise upgrade stepwise.
-- An upcast backfill sees today's values of mutable rows.
+- An upcast backfill sees today's values of mutable rows. For steps applied by
+  the 0.1.0 preview (which recorded no row-sequence boundary), which mutable
+  rows existed is judged by creation time, so a row created at the step's
+  instant counts as existing then.
+- A migration that drops an entity drops its table without CASCADE and refuses
+  while objects Ontic does not own (views, foreign keys of other tables)
+  depend on it: drop or change them first.
 - The content hash does not cover the bodies of rules and timers; code
   fingerprints and revisions do, within what fingerprints can see (see
   [Migrations](migrations.md#code-changes)).

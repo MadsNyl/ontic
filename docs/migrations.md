@@ -119,9 +119,16 @@ memory. New rules on an append-only table bind only rows of the new version
 An upcast backfill sees the world as it was at its step, as far as the
 database can tell: the append-only rows that existed then (written under an
 earlier version), each brought to that step, and the mutable rows created
-before the step was applied (when the step's clock was recorded). Mutable
-rows carry today's values: a backfill of an append-only field must depend
-only on facts that do not change afterwards. A field of an append-only entity
+before the step ran: each migration records the last value of the row
+sequence before its data step, and rows numbered after it are left out.
+Mutable rows carry today's values: a backfill of an append-only field must
+depend only on facts that do not change afterwards.
+
+Steps applied by the 0.1.0 preview recorded no row-sequence boundary, only
+the clock they ran at; for them a mutable row is in the view when it was
+created at or before that time. A row created at the very instant of such a
+step (possible under the virtual clock) is then counted as existing at it.
+Steps applied from 0.1.0 on use the boundary and have no such tie. A field of an append-only entity
 cannot change type, and cannot be dropped once an earlier backfill may read it.
 
 ## Code changes

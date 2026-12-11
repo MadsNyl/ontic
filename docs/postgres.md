@@ -62,6 +62,15 @@ Two applications can share a database (or a schema) when their prefixes, and
 so their lock keys, differ and their entity tables do not collide; to keep an
 application in its own Postgres schema, set `search_path` on its connection.
 
+Unique and no-overlap rules are constraints Ontic marks as its own (a
+COMMENT, `<prefix>:rule`). Storage made by the 0.1.0 preview (unprefixed
+unique indexes, no `created_seq`, no recorded lock key) is brought to this
+form at startup and by `ontic migrate` (whatever the version; `--dry-run`
+lists the changes): each object is recognised by what it is, its definition
+and Ontic's marker, never by its name alone; the whole change is planned
+first, refused when a name it needs belongs to another object, and checked
+against a fresh install afterwards.
+
 Ontic never drops or empties what it does not own: an unstamped database
 that already has tables of the spec's names is refused unless they are
 exactly a fresh install (then kept), and `reset` truncates exactly the
