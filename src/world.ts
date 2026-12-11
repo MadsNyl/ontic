@@ -105,10 +105,15 @@ export class Draft {
   }
 
   create(entity: string, data: Record<string, unknown>, state: string, now: number): AnyRow {
+    const table = this.writable(entity)
+    const id: unknown = this.newId(entity, this.seq + 1)
+    // An id is a non-empty string no row of the entity has: a repeated id would replace that row.
+    if (typeof id !== "string" || id === "") throw new Error(`newId gave ${entity} the id ${JSON.stringify(id)}; ids are non-empty strings`)
+    if (table.has(id)) throw new Error(`${entity} id ${id} is already taken: newId returned an id that exists`)
     this.seq += 1
     // Rows are frozen: effects must change the world through update(), so every change is logged and rolled back with the draft.
-    const row: AnyRow = Object.freeze(present({ ...data, id: this.newId(entity, this.seq), createdAt: now, state, stateEnteredAt: now }))
-    this.writable(entity).set(row.id, row)
+    const row: AnyRow = Object.freeze(present({ ...data, id, createdAt: now, state, stateEnteredAt: now }))
+    table.set(row.id, row)
     this.changes.push({ op: "create", entity, row, ...(this.by ? { by: this.by } : {}) })
     return row
   }
