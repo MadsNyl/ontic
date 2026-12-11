@@ -36,6 +36,9 @@ export const checkShape = (o: Ontology, view: WorldView): Array<Violation> => {
         }
         if ((field.kind === "text" || field.kind === "ref" || field.kind === "enum") && typeof value !== "string") {
           out.push({ layer: "shape", rule: `${entity}.${name}`, message: `${entity} ${row.id}: ${name} must be text`, entity, id: row.id })
+        } else if (typeof value === "string" && value.includes("\u0000")) {
+          // Postgres text cannot store U+0000: refused here, so the engine never fails where the interpreter succeeded.
+          out.push({ layer: "shape", rule: `${entity}.${name}`, message: `${entity} ${row.id}: ${name} contains the character U+0000, which cannot be stored`, entity, id: row.id })
         }
         if (field.kind === "bool" && typeof value !== "boolean") {
           out.push({ layer: "shape", rule: `${entity}.${name}`, message: `${entity} ${row.id}: ${name} must be true or false`, entity, id: row.id })

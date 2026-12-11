@@ -106,8 +106,14 @@ const builder = <T, E>(schema: Schema.Top, optional: boolean): FieldBuilder<T, E
 
 const DEFAULT = "ontic/default"
 
+/**
+ * Text Postgres can store: no U+0000 (a `text` column refuses it), so the
+ * interpreter refuses what the database would.
+ */
+const storableText = Schema.isPattern(/^[^\u0000]*$/, { message: "text cannot contain the character U+0000" })
+
 export const f = {
-  text: () => builder<string, string>(Schema.String.annotate(meaning({ kind: "text" })), false),
+  text: () => builder<string, string>(Schema.String.check(storableText).annotate(meaning({ kind: "text" })), false),
   int: (bounds: { readonly min?: number; readonly max?: number } = {}) =>
     builder<number, number>(
       Schema.Int.check(
