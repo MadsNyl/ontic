@@ -554,8 +554,16 @@ export const saveSchedule = (o: Ontology, store: Store) =>
   Effect.gen(function*() {
     const n = yield* Storage
     yield* run(timersDdl(n))
-    yield* run(`DELETE FROM ${n.timers}`)
-    const due = dueTimers(o, store, Number.MAX_SAFE_INTEGER)
+    // Only what changed is written: deadlines that went or moved are deleted, new and moved ones inserted.
+    const key = (timer: string, id: string) => `${timer}\u0000${id}`
+    const stored = new Map((yield* run<{ timer: string; row_id: string; due_at: string | number }>(`SELECT timer, row_id, due_at FROM ${n.timers}`)).map((r) => [key(r.timer, r.row_id), { timer: r.timer, id: r.row_id, at: Number(r.due_at) }]))
+    const wanted = new Map(dueTimers(o, store, Number.MAX_SAFE_INTEGER).map((d) => [key(d.timer, d.id), d]))
+    const gone = [...stored].filter(([k, d]) => wanted.get(k)?.at !== d.at).map(([, d]) => d)
+    for (let i = 0; i < gone.length; i += 200) {
+      const chunk = gone.slice(i, i + 200)
+      yield* run(`DELETE FROM ${n.timers} WHERE (timer, row_id) IN (${chunk.map((_, k) => `($${k * 2 + 1}, $${k * 2 + 2})`).join(", ")})`, chunk.flatMap((d) => [d.timer, d.id]))
+    }
+    const due = [...wanted].filter(([k, d]) => stored.get(k)?.at !== d.at).map(([, d]) => d)
     for (let i = 0; i < due.length; i += 200) {
       const chunk = due.slice(i, i + 200)
       yield* run(

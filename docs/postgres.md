@@ -55,21 +55,35 @@ application in its own Postgres schema, set `search_path` on its connection.
 
 ## Clocks and timers
 
-**Wall clock** (`clock: "wall"`): time is Effect's `Clock`, never earlier
-than the stored high-water mark. The contract:
+**Wall clock** (`clock: "wall"`, the default): time is Effect's `Clock`,
+never earlier than the stored high-water mark (the latest time something was
+written at). **Virtual clock** (`clock: "virtual"`): time is stored in the
+database and moves only with `advance`.
 
-- every engine transaction first fires the timers due by now, in the same
-  transaction, so an overdue timer never loses to an action (`RunResult.timers`
-  reports them);
-- a timer no action reaches fires when something calls `engine.tick`. Run
-  `scheduler(engine)` in a fiber (it ticks, then sleeps until
-  `engine.nextDeadline` or at most a minute), or call `tick` on your own
-  schedule, from one process or several (the lock serialises them);
-- `engine.advance` is refused.
+| Method | Wall clock | Virtual clock |
+|---|---|---|
+| `now` | the later of `Clock` and the stored mark; a read | the stored clock; a read |
+| `snapshot` | the persisted world at `now`, and `due`: the timers due by then. Fires nothing, writes nothing | the same, at the stored clock |
+| `explain`, `available` | judged on the persisted world at `now`; due timers do not fire, so when `due` is not empty the next `run` may answer differently | judged at the stored clock |
+| `run` | fires the timers due by `now` first, then the action, in one transaction; `RunResult.timers` reports both what fired and what is stuck | the action at the stored clock |
+| `tick` | fires what is due by `now`; writes nothing when nothing fires | retries what is overdue at the stored clock |
+| `advance` | refused | moves the clock to `to`, the next deadline (`"next"`), or `{ by }`, firing everything due on the way |
+| `nextDeadline` | the earliest deadline in the stored schedule (kept by every commit), possibly in the past (overdue or stuck work); no timer code runs | the same |
+| `reset` (with `allowReset`) | empties the spec's tables and the outbox and loads a seed; the clock keeps its mark | the same; the clock moves to the seed's `now` |
+| `outbox` | the stored messages; a read | the same |
 
-**Virtual clock** (`clock: "virtual"`): time is stored in the database and
-moves only with `engine.advance(to | "next" | { by })`, firing everything due
-on the way; `tick` retries what is overdue at the stored time.
+Due work that cannot run (a timer none of whose actions passes, or more
+than 10,000 occurrences in one go) does not hold anything up: the action
+runs, the stuck timers are reported in `RunResult.timers.stuck` (and by
+`tick`), and they stay due until a later transaction can fire them.
+
+A timer no action reaches fires when something calls `tick`. Run
+`scheduler(engine)` in a fiber: it ticks, logs stuck work (and passes each
+tick's report to `onTick`), then sleeps until `nextDeadline` or at most
+`maxWait` (default a minute); when work stays due it backs off (one second,
+doubling up to `maxWait`) instead of spinning. It refuses a virtual-clock
+engine. Or call `tick` on your own schedule, from one process or several
+(the lock serialises them).
 
 ## The delivery worker (unstable)
 

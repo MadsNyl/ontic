@@ -21,6 +21,7 @@ import { MAX_TIME } from "../fields.ts"
 import {
   advance,
   available,
+  type Due,
   dueTimers,
   execute,
   type Explanation,
@@ -60,23 +61,47 @@ export interface ActionInput {
 export interface EngineShape {
   readonly ontology: Ontology
   readonly clock: "virtual" | "wall"
-  /** The engine's current time: the stored clock (virtual), or the later of it and `Clock` (wall). */
+  /** The engine's current time: the stored clock (virtual), or the later of it and `Clock` (wall). Writes nothing. */
   readonly now: Effect.Effect<number, EngineError>
-  /** The whole world as the next action would see it. */
-  readonly snapshot: Effect.Effect<{ readonly store: Store; readonly now: number }, EngineError>
+  /**
+   * The persisted world at the engine's time, and the timers due by then
+   * (`due`). A read: it fires nothing and writes nothing. Under the wall
+   * clock, the next `run` or `tick` fires the due timers first.
+   */
+  readonly snapshot: Effect.Effect<{ readonly store: Store; readonly now: number; readonly due: ReadonlyArray<Due> }, EngineError>
+  /**
+   * Run one action in a transaction. Under the wall clock the timers due by
+   * now fire first, in the same transaction (`RunResult.timers`); one that
+   * cannot fire is reported as stuck, stays due and does not stop the action.
+   * A refused action with nothing due writes nothing.
+   */
   readonly run: (req: ActionInput) => Effect.Effect<RunResult, EngineError>
+  /** Whether the actor could run the action now, judged on the persisted world (a read: due timers do not fire). */
   readonly explain: (req: ActionInput) => Effect.Effect<Explanation, EngineError>
+  /** The actions the actor could start on a row now, judged on the persisted world (a read). */
   readonly available: (entity: string, id: string | undefined, actor: Actor) => Effect.Effect<ReadonlyArray<Explanation>, EngineError>
-  /** Fire every timer due now (virtual: at the stored clock, retrying overdue work; wall: by `Clock`). */
+  /**
+   * Fire every timer due now (virtual: at the stored clock, retrying overdue
+   * work; wall: by `Clock`). Writes nothing when nothing fires.
+   */
   readonly tick: Effect.Effect<{ readonly now: number; readonly report: TimerReport }, EngineError>
-  /** When the next timer is due (now, when something is overdue), or undefined when nothing is pending. */
+  /**
+   * The earliest pending deadline in the stored schedule (kept by every
+   * commit), or undefined when nothing is pending. It may be in the past:
+   * work that is overdue or stuck. No timer code runs.
+   */
   readonly nextDeadline: Effect.Effect<number | undefined, EngineError>
   /**
    * Virtual clock only: move it to `to` (or the next deadline), firing
    * everything due on the way. Refused under the wall clock.
    */
   readonly advance: (to: number | "next" | { readonly by: number }) => Effect.Effect<{ readonly now: number; readonly report: TimerReport }, EngineError>
-  /** Empty every table and load a seed. Refused unless the engine was made with `allowReset`. */
+  /**
+   * Empty the spec's tables and the outbox and load a seed. Refused unless
+   * the engine was made with `allowReset`. The rows get the seed's times; the
+   * virtual clock moves to the seed's `now`, the wall clock keeps its
+   * high-water mark.
+   */
   readonly reset: (seed: string) => Effect.Effect<Record<string, string>, EngineError>
   /** Outbox messages, oldest first, with their delivery state. */
   readonly outbox: Effect.Effect<ReadonlyArray<OutboxEntry>, EngineError>
@@ -193,7 +218,7 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
     // Rows come back in creation order; append-only rows written under an older version are upcast (migrator.ts).
     const load = scoped(loadWorld(current, history)).pipe(Effect.map(({ store, now }) => ({ store, now })))
 
-    const persist = (changes: ReadonlyArray<Change>, store: Store, outbox: ReadonlyArray<OutboxMessage>) =>
+    const persist = (changes: ReadonlyArray<Change>, store: Store, outbox: ReadonlyArray<OutboxMessage>, priorSeq?: number) =>
       Effect.gen(function*() {
         for (const m of outbox) {
           yield* exec(`INSERT INTO ${n.outbox} (service, payload, by_action, spec_version) VALUES ($1, $2, $3, $4)`, [m.service, JSON.stringify(m.payload), m.by ?? null, current.version])
@@ -216,8 +241,8 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
         // trip an immediate partial unique index on the way (the interpreter checks the end state).
         for (const [entity, rows] of rowsBy(updated.values())) yield* scoped(writeRows(current, entity, [], rows))
         for (const [entity, rows] of rowsBy(created.values())) yield* scoped(writeRows(current, entity, rows, []))
-        yield* scoped(setMeta("seq", String(store.seq)))
-        yield* scoped(saveSchedule(o, store))
+        if (store.seq !== priorSeq) yield* scoped(setMeta("seq", String(store.seq)))
+        if (changes.length) yield* scoped(saveSchedule(o, store))
       })
 
     // Every transaction checks, under the lock, that the database is still at the version this engine
@@ -243,13 +268,20 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
     // The wall clock never runs backwards relative to what the database has seen.
     const timeAt = (stored: number) => (clock === "wall" ? Effect.map(Clock.currentTimeMillis, (t) => Math.max(t, stored)) : Effect.succeed(stored))
 
-    /** The world now: under the wall clock, with what is due fired (in memory; the caller persists it). */
+    /** For a write under the wall clock: the world with what is due fired first (in memory; the caller persists it). */
     const present = Effect.gen(function*() {
       const { store, now: stored } = yield* load
       const now = yield* timeAt(stored)
-      if (clock === "virtual") return { store, now, stored, fired: undefined }
+      if (clock === "virtual") return { store, now, stored, fired: undefined, priorSeq: store.seq }
       const fired = advance(o, store, now, { newId, from: stored })
-      return { store: fired.store, now, stored, fired }
+      return { store: fired.store, now, stored, fired, priorSeq: store.seq }
+    })
+
+    /** For a read: the persisted world at the engine's time, and the timers due by then (nothing fires). */
+    const view = Effect.gen(function*() {
+      const { store, now: stored } = yield* load
+      const now = yield* timeAt(stored)
+      return { store, now, due: dueTimers(o, store, now) }
     })
 
     const reseed = (seedName: string) =>
@@ -265,7 +297,8 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
         const changes: Array<Change> = []
         for (const [entity, rows] of built.store.tables) for (const row of rows.values()) changes.push({ op: "create", entity, row })
         yield* persist(changes, built.store, [])
-        yield* scoped(setMeta("now", String(seed.now)))
+        const stored = Number((yield* meta("now")) ?? 0)
+        yield* scoped(setMeta("now", String(clock === "virtual" ? seed.now : Math.max(seed.now, stored))))
         yield* scoped(setMeta("seed", seedName))
         return built.names
       })
@@ -303,13 +336,16 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
 
     const run: EngineShape["run"] = (req) =>
       inTx(Effect.gen(function*() {
-        const { store, now, fired } = yield* present
+        const { store, now, stored, fired, priorSeq } = yield* present
         const outcome = execute(o, store, { ...req, now }, { newId })
         const changes = [...(fired?.changes ?? []), ...(outcome.ok ? outcome.changes : [])]
         const outbox = [...(fired?.outbox ?? []), ...(outcome.ok ? outcome.outbox : [])]
-        if (outcome.ok || fired) yield* persist(changes, outcome.ok ? outcome.store : store, outbox)
-        if (clock === "wall") yield* scoped(setMeta("now", String(now)))
-        yield* afterCommit
+        // Nothing fired and the action was refused: nothing is written.
+        if (changes.length || outbox.length) {
+          yield* persist(changes, outcome.ok ? outcome.store : store, outbox, priorSeq)
+          if (clock === "wall" && now !== stored) yield* scoped(setMeta("now", String(now)))
+          yield* afterCommit
+        }
         return { outcome, now, ...(fired ? { timers: fired.report } : {}) }
       }))
 
@@ -323,9 +359,13 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
           return yield* new EngineError({ message: `Cannot move the clock to ${String(to)}: use whole milliseconds within the calendar` })
         }
         const result = advance(o, store, to, { newId, from: stored })
-        yield* persist(result.changes, result.store, result.outbox)
-        yield* scoped(setMeta("now", String(to)))
-        yield* afterCommit
+        const wrote = result.changes.length > 0 || result.outbox.length > 0
+        if (wrote) {
+          yield* persist(result.changes, result.store, result.outbox, store.seq)
+          yield* afterCommit
+        }
+        // The virtual clock moves when asked to; the wall clock's high-water mark only with what is written.
+        if (to !== stored && (clock === "virtual" || wrote)) yield* scoped(setMeta("now", String(to)))
         return { now: to, report: result.report }
       }))
 
@@ -515,12 +555,13 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
       ontology: o,
       clock,
       now: inTx(Effect.flatMap(meta("now"), (v) => timeAt(Number(v ?? 0)))),
-      snapshot: inTx(Effect.map(present, ({ store, now }) => ({ store, now }))),
+      snapshot: inTx(view),
       run,
-      explain: (req) => inTx(Effect.map(present, ({ store, now }) => explain(o, store, { ...req, now }))),
-      available: (entity, id, actor) => inTx(Effect.map(present, ({ store, now }) => available(o, store, entity, id, actor, now))),
+      explain: (req) => inTx(Effect.map(view, ({ store, now }) => explain(o, store, { ...req, now }))),
+      available: (entity, id, actor) => inTx(Effect.map(view, ({ store, now }) => available(o, store, entity, id, actor, now))),
       tick,
-      nextDeadline: inTx(Effect.map(present, ({ store, now }) => (dueTimers(o, store, now).length > 0 ? now : nextDeadline(o, store, now)))),
+      // From the stored schedule (kept by every commit): no timer code runs here.
+      nextDeadline: inTx(Effect.map(exec(`SELECT min(due_at) AS at FROM ${n.timers}`), (rows) => (rows[0]?.["at"] === null || rows[0]?.["at"] === undefined ? undefined : Number(rows[0]["at"])))),
       advance: advanceTo,
       reset: (seed) =>
         options.allowReset
@@ -539,18 +580,51 @@ export const engineLayer = (o: Ontology, options: EngineOptions = {}): Layer.Lay
   Layer.effect(Engine, makeEngine(o, options))
 
 /**
- * The wall-clock scheduler: fire what is due, sleep until the next deadline
- * (at most `maxWait`, default one minute, since other processes may add
- * earlier ones), forever. Fork it next to the engine:
- * `Effect.forkScoped(scheduler(engine))`. Errors are logged, not fatal.
+ * The wall-clock scheduler: fire what is due (`tick`), then sleep until the
+ * next deadline in the stored schedule, at most `maxWait` (default one
+ * minute; other processes may add earlier deadlines), forever. When a tick
+ * leaves work due that it could not fire (stuck timers), it is logged and
+ * passed to `onTick`, and the scheduler backs off (one second, doubling up
+ * to `maxWait`) instead of retrying at once. Errors are logged and retried
+ * after `maxWait`. Fork it next to the engine:
+ * `Effect.forkScoped(scheduler(engine))`. Refused for a virtual-clock engine
+ * (its time moves with `advance`) and for a `maxWait` that is not a positive,
+ * finite duration.
  */
-export const scheduler = (engine: EngineShape, options: { readonly maxWait?: Duration.Input } = {}): Effect.Effect<never> => {
-  const maxWait = Duration.toMillis(options.maxWait ?? "1 minute")
-  const once = Effect.gen(function*() {
-    yield* engine.tick
-    const next = yield* engine.nextDeadline
-    const now = yield* Clock.currentTimeMillis
-    return next === undefined ? maxWait : Math.min(maxWait, Math.max(0, next - now))
-  }).pipe(Effect.catch((e: EngineError) => Effect.as(Effect.logWarning(`Ontic scheduler: ${e.message}`), maxWait)))
-  return Effect.forever(Effect.flatMap(once, (wait) => Effect.sleep(wait)))
-}
+export const scheduler = (
+  engine: EngineShape,
+  options: {
+    readonly maxWait?: Duration.Input
+    /** Called after every tick with what it fired and what is stuck. */
+    readonly onTick?: (result: { readonly now: number; readonly report: TimerReport }) => Effect.Effect<void>
+  } = {}
+): Effect.Effect<never, EngineError> =>
+  Effect.gen(function*() {
+    if (engine.clock !== "wall") return yield* new EngineError({ message: "scheduler runs a wall-clock engine; a virtual clock moves only with advance" })
+    let maxWait = Number.NaN
+    try {
+      maxWait = Duration.toMillis(Duration.fromInputUnsafe(options.maxWait ?? "1 minute"))
+    } catch {
+      // not a duration: refused below
+    }
+    if (!Number.isFinite(maxWait) || maxWait <= 0) return yield* new EngineError({ message: `scheduler's maxWait must be a positive, finite duration (got ${String(options.maxWait)})` })
+    let backoff = 1_000
+    const once = Effect.gen(function*() {
+      const result = yield* engine.tick
+      if (result.report.stuck.length) {
+        yield* Effect.logWarning(`Ontic scheduler: ${result.report.stuck.length} due timer(s) could not fire: ${result.report.stuck.map((s) => `${s.timer} on ${s.id}`).join(", ")}`)
+      }
+      if (options.onTick) yield* options.onTick(result)
+      const next = yield* engine.nextDeadline
+      const now = yield* Clock.currentTimeMillis
+      if (next === undefined || next > now) {
+        backoff = 1_000
+        return next === undefined ? maxWait : Math.min(maxWait, next - now)
+      }
+      // Still due after the tick: nothing it can fire now. Wait, longer each time, rather than spin.
+      const wait = Math.min(backoff, maxWait)
+      backoff = Math.min(backoff * 2, maxWait)
+      return wait
+    }).pipe(Effect.catch((e: EngineError) => Effect.as(Effect.logWarning(`Ontic scheduler: ${e.message}`), maxWait)))
+    return yield* Effect.forever(Effect.flatMap(once, (wait) => Effect.sleep(wait)))
+  })
