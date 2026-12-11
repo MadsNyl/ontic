@@ -4,7 +4,7 @@
  * version: used before Ontic takes over tables it did not stamp (an empty
  * install left without a stamp, or data an adapter adopts).
  */
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { ddl, type SpecShape, schemaOf } from "../sql/ddl.ts"
 import type { Names } from "../sql/names.ts"
@@ -90,7 +90,9 @@ export const freshCatalogOf = (spec: SpecShape, options: { readonly ignoreVersio
     const tables = schemaOf(spec, n).tables.map((t) => t.name)
     return yield* sql.withTransaction(Effect.gen(function*() {
       const path = (yield* sql.unsafe<{ p: string }>(`SELECT current_setting('search_path') AS p`).unprepared)[0]!.p
-      yield* sql.unsafe(`CREATE SCHEMA "${scratch}"`).unprepared
+      yield* sql.unsafe(`CREATE SCHEMA "${scratch}"`).unprepared.pipe(
+        Effect.mapError((e) => (permissionDenied(e) ? new CatalogPermission({ message: `Comparing the tables with a fresh install of ${shapeName(spec)} needs permission to create a scratch schema in this database (it is created and dropped inside the transaction), and ${describe(e)}. GRANT CREATE ON DATABASE to this role, or run this step as a role that has it` }) : e))
+      )
       yield* sql.unsafe(`SET LOCAL search_path TO "${scratch}", ${path}`).unprepared
       for (const statement of ddl(spec, n).statements) yield* sql.unsafe(statement).unprepared
       const catalog = yield* catalogOf(tables, options)
@@ -99,6 +101,27 @@ export const freshCatalogOf = (spec: SpecShape, options: { readonly ignoreVersio
       return catalog
     }))
   })
+
+/** The role may not create the scratch schema a fresh-install comparison needs (CREATE on the database). */
+export class CatalogPermission extends Schema.TaggedError<CatalogPermission>()("CatalogPermission", { message: Schema.String }) {}
+
+const permissionDenied = (e: unknown): boolean => {
+  for (let at: unknown = e, depth = 0; at && depth < 8; at = (at as { cause?: unknown }).cause, depth++) {
+    const code = (at as { code?: unknown }).code
+    const message = (at as { message?: unknown }).message
+    if (code === "42501" || (typeof message === "string" && /permission denied/i.test(message))) return true
+  }
+  return false
+}
+const describe = (e: unknown): string => {
+  const messages: Array<string> = []
+  for (let at: unknown = e, depth = 0; at && depth < 8; at = (at as { cause?: unknown }).cause, depth++) {
+    const message = (at as { message?: unknown }).message
+    if (typeof message === "string" && message && !messages.includes(message)) messages.push(message)
+  }
+  return messages.at(-1) ?? String(e)
+}
+const shapeName = (spec: SpecShape) => ("glossary" in spec ? `${spec.name} v${spec.version ?? 1}` : `${spec.name} v${spec.version}`)
 
 /** What one catalog has that the other does not, as readable lines (empty when they enforce the same). */
 export const catalogDifferences = (actual: Catalog, fresh: Catalog): Array<string> => {

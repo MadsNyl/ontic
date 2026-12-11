@@ -65,7 +65,10 @@ application in its own Postgres schema, set `search_path` on its connection.
 Ontic never drops or empties what it does not own: an unstamped database
 that already has tables of the spec's names is refused unless they are
 exactly a fresh install (then kept), and `reset` truncates exactly the
-spec's tables and the outbox, without CASCADE.
+spec's tables and the outbox, without CASCADE. That comparison, like the one
+before adopting unstamped data, builds a fresh install in a scratch schema
+inside the transaction, so it needs CREATE on the database (see
+[Limits](limits.md#permissions)).
 
 ## Clocks and timers
 
@@ -142,7 +145,7 @@ export default defineConfig({
 | `ontic snapshot [--accept-code-changes]` | record `v<N>.json` and `fingerprints.json`; refuses to rewrite a recorded version or to record code changed without a revision |
 | `ontic diff [old] [new] [--raw]` | classify what changed between two versions |
 | `ontic dump --seed s --steps f --out o` | play steps and write the world as JSON (fixtures) |
-| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (the URL variable, else the PGlite directory) to this version |
+| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version |
 
 The commands exit non-zero on any error, and check every argument before they
 open a database. `ontic migrate` uses `--db` when given, else the URL

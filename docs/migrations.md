@@ -141,7 +141,11 @@ data against the new rules either way.
 ## Adopting unstamped data
 
 A database written before it carried an Ontic stamp is refused unless the
-engine is given an `adopt` adapter that recognises it from the meta table:
+engine is given an `adopt` adapter that recognises it from the meta table,
+and its tables enforce what a fresh install of the identified version does
+(compared in a scratch schema inside the transaction: the role needs CREATE
+on the database). Nothing is stamped otherwise; `forget` runs only once the
+data is adopted and may not name Ontic's own keys.
 
 ```ts
 const adopt: UnstampedAdapter = {

@@ -18,6 +18,16 @@ Every engine transaction and every migration takes one advisory lock per
 application (per storage prefix). Throughput is one action at a time per
 application, whatever the number of processes.
 
+## Permissions
+
+The engine needs to create and alter the spec's tables (it creates the
+schema of an empty database and runs migrations). Two checks also need
+**CREATE on the database**: adopting unstamped data, and keeping tables
+found in an unstamped database. Both compare the tables with a fresh install
+made in a scratch schema that is created and dropped inside the transaction.
+Without the permission they fail with an error that says so; grant it, or
+run that one startup as a role that has it.
+
 ## Other limits
 
 - Rows are never deleted by a migration, except by dropping a whole entity.
