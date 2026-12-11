@@ -601,12 +601,8 @@ export const scheduler = (
 ): Effect.Effect<never, EngineError> =>
   Effect.gen(function*() {
     if (engine.clock !== "wall") return yield* new EngineError({ message: "scheduler runs a wall-clock engine; a virtual clock moves only with advance" })
-    let maxWait = Number.NaN
-    try {
-      maxWait = Duration.toMillis(Duration.fromInputUnsafe(options.maxWait ?? "1 minute"))
-    } catch {
-      // not a duration: refused below
-    }
+    // Not a duration at all is refused below, like a non-positive or infinite one.
+    const maxWait = yield* Effect.try(() => Duration.toMillis(Duration.fromInputUnsafe(options.maxWait ?? "1 minute"))).pipe(Effect.orElseSucceed(() => Number.NaN))
     if (!Number.isFinite(maxWait) || maxWait <= 0) return yield* new EngineError({ message: `scheduler's maxWait must be a positive, finite duration (got ${String(options.maxWait)})` })
     let backoff = 1_000
     const once = Effect.gen(function*() {
