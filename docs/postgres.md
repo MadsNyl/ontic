@@ -65,11 +65,17 @@ application in its own Postgres schema, set `search_path` on its connection.
 Unique and no-overlap rules are constraints Ontic marks as its own (a
 COMMENT, `<prefix>:rule`). Storage made by the 0.1.0 preview (unprefixed
 unique indexes, no `created_seq`, no recorded lock key) is brought to this
-form at startup and by `ontic migrate` (whatever the version; `--dry-run`
-lists the changes): each object is recognised by what it is, its definition
-and Ontic's marker, never by its name alone; the whole change is planned
-first, refused when a name it needs belongs to another object, and checked
-against a fresh install afterwards.
+form at startup and by `ontic migrate` (`--dry-run` lists the changes). On a
+database at the current version that is a step of its own; on an older one
+it is part of the migration's transaction, so a refused migration leaves the
+storage as it was. Ontic changes or drops only an object whose whole
+definition (`pg_get_indexdef` or `pg_get_constraintdef`, with its type and
+deferral) is exactly what the preview or this version generates, or that
+carries Ontic's marker; any other object holding a name the upgrade needs is
+refused, by name, and kept. The whole change is planned first and checked
+against a fresh install afterwards. Building the reference definitions takes
+a scratch schema, so a role without CREATE on the database cannot run an
+upgrade that replaces a rule (see [Limits](limits.md#permissions)).
 
 Ontic never drops or empties what it does not own: an unstamped database
 that already has tables of the spec's names is refused unless they are

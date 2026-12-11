@@ -21,12 +21,16 @@ application, whatever the number of processes.
 ## Permissions
 
 The engine needs to create and alter the spec's tables (it creates the
-schema of an empty database and runs migrations). Two checks also need
-**CREATE on the database**: adopting unstamped data, and keeping tables
-found in an unstamped database. Both compare the tables with a fresh install
-made in a scratch schema that is created and dropped inside the transaction.
-Without the permission they fail with an error that says so; grant it, or
-run that one startup as a role that has it.
+schema of an empty database and runs migrations). Three steps also need
+**CREATE on the database**: adopting unstamped data, keeping tables found in
+an unstamped database, and upgrading storage made by the 0.1.0 preview when
+it replaces a rule's index or constraint (at startup, by `ontic migrate`, or
+inside a migration). Each compares what is in the database with what Ontic
+generates, built in a scratch schema that is created and rolled back inside
+the transaction. Without the permission they fail with an error that says
+so (`CatalogPermission`); grant it, or run that one startup or `ontic
+migrate` as a role that has it. Storage that is already current needs no
+scratch schema.
 
 ## Other limits
 
