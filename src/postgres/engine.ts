@@ -225,9 +225,13 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
     const inTx = <A>(f: Effect.Effect<A, unknown>): Effect.Effect<A, EngineError> =>
       client.withTransaction(Effect.gen(function*() {
         yield* exec(`SELECT pg_advisory_xact_lock(${n.lockKey})`)
-        const stamp = yield* exec(`SELECT key, value FROM ${n.meta} WHERE key IN ('spec_version', 'spec_hash')`)
+        const stamp = yield* exec(`SELECT key, value FROM ${n.meta} WHERE key IN ('spec_version', 'spec_hash', 'lock_key')`)
         const version = stamp.find((r) => r["key"] === "spec_version")?.["value"]
         const hash = stamp.find((r) => r["key"] === "spec_hash")?.["value"]
+        const lockKey = stamp.find((r) => r["key"] === "lock_key")?.["value"]
+        if (lockKey !== undefined && lockKey !== String(n.lockKey)) {
+          return yield* new EngineError({ message: `The database's ${n.prefix} storage is now locked with key ${String(lockKey)}; this engine uses ${n.lockKey}. Restart it with the same lockKey` })
+        }
         if (version !== String(current.version) || hash !== current.hash) {
           return yield* new EngineError({
             message: `The database is now at v${String(version)} (hash ${String(hash)}); this engine runs ${o.name} v${current.version} (hash ${current.hash}). Restart it with the matching spec`

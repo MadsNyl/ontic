@@ -22,7 +22,7 @@
  * plan before the transaction commits.
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
-import { columnName, ddl, type DbSchema, prelude, schemaOf, sqlFindings, tableName } from "../sql/ddl.ts"
+import { columnName, ddl, type DbSchema, prelude, schemaOf, snake, sqlFindings, tableName } from "../sql/ddl.ts"
 import { freshInstallDifferences } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
@@ -104,6 +104,46 @@ const run = <A extends object = Record<string, unknown>>(text: string, params?: 
 
 /** The application's advisory lock, held until the transaction ends (the same lock every engine transaction takes). */
 export const lock = Effect.flatMap(Storage, (n) => run(`SELECT pg_advisory_xact_lock(${n.lockKey})`))
+
+/**
+ * The lock key a database was created with is recorded (`lock_key`); two keys
+ * would not exclude each other, so an engine or a migration configured with
+ * another is refused. `record` writes it when the database has none yet.
+ */
+const checkLockKey = (record: boolean) =>
+  Effect.gen(function*() {
+    const n = yield* Storage
+    const stored = (yield* readMeta).get("lock_key")
+    if (stored !== undefined && stored !== String(n.lockKey)) {
+      return yield* new MigrationError({
+        message: `The database's ${n.prefix} storage was created with lock key ${stored}; this is configured with lock key ${n.lockKey}. Two keys would not exclude each other: use the same storage lockKey everywhere`
+      })
+    }
+    if (stored === undefined && record) yield* setMeta("lock_key", String(n.lockKey))
+  })
+
+/**
+ * Index-backed rules (unique, no-overlap) were named without the storage
+ * prefix before 0.1.0. Such an index on the rule's table is renamed to the
+ * prefixed name, so the generated SQL finds it.
+ */
+const upgradeIndexNames = (spec: SpecSnapshot) =>
+  Effect.gen(function*() {
+    const n = yield* Storage
+    for (const c of spec.constraints) {
+      if (c.kind !== "unique" && !(c.kind === "noOverlap" && c.key.length === 1)) continue
+      const legacy = snake(c.name)
+      const prefixed = n.indexName(legacy)
+      const table = tableName(c.entity)
+      const found = (yield* run<{ name: string }>(
+        `SELECT i.relname AS name FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_namespace s ON s.oid = t.relnamespace
+         WHERE s.nspname = current_schema() AND t.relname = $1 AND i.relname = ANY($2::text[])`,
+        [table, [legacy, prefixed]]
+      )).map((r) => r.name)
+      if (!found.includes(legacy) || found.includes(prefixed)) continue
+      yield* run(c.kind === "unique" ? `ALTER INDEX "${legacy}" RENAME TO "${prefixed}"` : `ALTER TABLE "${table}" RENAME CONSTRAINT "${legacy}" TO "${prefixed}"`)
+    }
+  })
 
 // ---------------------------------------------------------------- what is stored
 
@@ -564,6 +604,7 @@ export const planMigration = (target: Ontology, history: SpecHistory, options: M
     const sql = yield* SqlClient.SqlClient
     return yield* sql.withTransaction(Effect.gen(function*() {
       yield* lock
+      yield* checkLockKey(false)
       const current = snapshot(target)
       const verdict = decide(yield* inspect(target, history), history, current, options.adopt)
       if (verdict.kind === "refuse") return yield* new MigrationError({ message: `Refusing to migrate: ${verdict.reason}` })
@@ -730,7 +771,9 @@ const applyOwned = (target: Ontology, history: SpecHistory, options: MigrationOp
     const sql = yield* SqlClient.SqlClient
     return yield* sql.withTransaction(Effect.gen(function*() {
       yield* lock
+      yield* checkLockKey(true)
       const plan = yield* planMigration(target, history, options)
+      yield* upgradeIndexNames(plan.steps[0]!.from)
       if (plan.report.problems.length > 0) {
         return yield* new MigrationError({
           message: `Migration v${plan.from}→v${plan.to} refused: the migrated data breaks ${plan.report.problems.length} rule(s) of v${plan.to}: ${plan.report.problems.slice(0, 5).map((p) => p.message).join("; ")}`,
@@ -800,6 +843,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
     return yield* sql.withTransaction(Effect.gen(function*() {
       yield* lock
       yield* run(metaDdl(n))
+      yield* checkLockKey(true)
       yield* run(outboxDdl(n))
       for (const statement of outboxColumns(n)) yield* run(statement)
       yield* run(timersDdl(n))
@@ -845,6 +889,7 @@ export const startup = (o: Ontology, options: StartupOptions) =>
           return { kind: "fresh", seeded: options.seed !== undefined } as StartupResult
         }
         case "current": {
+          yield* upgradeIndexNames(current)
           const { store } = yield* loadWorld(current, options.history)
           const view = viewOf(o, store)
           const problems = [...checkShape(o, view), ...checkConstraints(o, view), ...checkInvariants(o, view)]

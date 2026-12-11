@@ -72,8 +72,8 @@ describe("migrationSql v1 → v2", () => {
     expect(before).toContain(`ALTER TABLE "member" ALTER COLUMN "tier" SET DEFAULT 'Standard';`)
     expect(after).toContain(`ALTER TABLE "member" ALTER COLUMN "tier" SET NOT NULL;`)
     // Old rules go first under their stored names, new ones come back after the data.
-    expect(before).toContain(`DROP INDEX IF EXISTS "one_open_loan_per_copy";`)
-    expect(after.some((s) => s.startsWith(`CREATE UNIQUE INDEX "one_open_loan_per_copy" ON "loan" ("copy")`))).toBe(true)
+    expect(before).toContain(`DROP INDEX IF EXISTS "ontic_one_open_loan_per_copy";`)
+    expect(after.some((s) => s.startsWith(`CREATE UNIQUE INDEX "ontic_one_open_loan_per_copy" ON "loan" ("copy")`))).toBe(true)
     expect(before).toContain(`ALTER TABLE "loan" DROP CONSTRAINT IF EXISTS "loan_starts_before_due";`)
     expect(after.find((s) => s.includes("loan_starts_before_due"))).toContain(`"due_at"`)
     expect(before).toContain(`ALTER TABLE "hold" DROP CONSTRAINT IF EXISTS "hold_state_one_of";`)

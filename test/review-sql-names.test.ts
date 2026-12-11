@@ -21,7 +21,7 @@ const spec = (version: number, entities: Ontology["entities"] = reserved, action
   pay: action({ entity: "Order", from: ["Open"], to: "Paid", by: [], description: "" })
 }): Ontology => ({
   name: "Reserved", namespace: "urn:reserved:", version, glossary: {}, taxonomy: {}, roles: {}, entities,
-  constraints: [{ kind: "unique", name: "oneOpenOrderPerGroup", entity: "Order", fields: ["user", "group"], whenStates: ["Open"], message: "one open order per group" }],
+  constraints: [{ kind: "unique", name: "order", entity: "Order", fields: ["user", "group"], whenStates: ["Open"], message: "one open order per group" }],
   invariants: [], actions, timers: {}, scenarios: [], seeds: {}
 })
 
@@ -62,7 +62,7 @@ describe("SQL names (review M14)", () => {
           User: reserved.User,
           Purchase: entity({ fields: { buyer: f.ref("User"), total: f.money(), group: f.text().opt() }, states: ["Open", "Paid"], initial: "Open" })
         }
-        const v2: Ontology = { ...spec(2, renamed, {}), constraints: [{ kind: "unique", name: "oneOpenOrderPerGroup", entity: "Purchase", fields: ["buyer", "group"], whenStates: ["Open"], message: "one open order per group" }] }
+        const v2: Ontology = { ...spec(2, renamed, {}), constraints: [{ kind: "unique", name: "order", entity: "Purchase", fields: ["buyer", "group"], whenStates: ["Open"], message: "one open order per group" }] }
         const h = historyOf([v1, v2], [migration({ from: 1, to: 2, description: "orders are purchases", renameEntities: { Order: "Purchase" }, rename: { Purchase: { user: "buyer" } } })])
         const exit = yield* Effect.exit(makeEngine(v2, { clock: "virtual", history: h }))
         expect(Exit.isSuccess(exit) ? "ok" : String(exit.cause)).toBe("ok")

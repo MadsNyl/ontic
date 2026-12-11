@@ -38,6 +38,8 @@ export interface Names {
   readonly tempTable: (n: number) => string
   /** A temporary column name used while renaming columns that trade names. */
   readonly tempColumn: (n: number) => string
+  /** The schema-wide name of an index-backed rule (unique, no-overlap): `<prefix>_<rule>`. */
+  readonly indexName: (rule: string) => string
   /** The name of a disposable copy of database `db` for a dry run. */
   readonly dryRunDatabase: (db: string, suffix: string) => string
   readonly lockKey: number
@@ -45,8 +47,8 @@ export interface Names {
 
 export const DEFAULT_PREFIX = "ontic"
 
-/** The lock key a prefix gets when none is given: a stable 31-bit number. */
-export const lockKeyOf = (prefix: string): number => Number.parseInt(contentHash(`ontic-lock:${prefix}`).slice(-7), 16)
+/** The lock key a prefix gets when none is given: the whole (53-bit) content hash of the prefix. */
+export const lockKeyOf = (prefix: string): number => Number.parseInt(contentHash(`ontic-lock:${prefix}`), 16)
 
 export const DEFAULT_LOCK_KEY = lockKeyOf(DEFAULT_PREFIX)
 
@@ -70,6 +72,7 @@ export const names = (config: StorageConfig = {}): Names => {
     versionedNotNull: `${prefix}:versioned-not-null`,
     tempTable: (n) => `__${prefix}_table_${n}`,
     tempColumn: (n) => `__${prefix}_rename_${n}`,
+    indexName: (rule) => `${prefix}_${rule}`,
     dryRunDatabase: (db, suffix) => `${db}_${prefix}_dry_${suffix}`,
     lockKey
   }

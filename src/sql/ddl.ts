@@ -150,7 +150,8 @@ export const schemaOf = (spec: SpecShape, n: Names = names()): DbSchema => {
 
   for (const c of o.constraints) {
     const t = tableName(c.entity)
-    const name = snake(c.name)
+    // Index-backed rules (unique, no-overlap) have schema-wide names: they carry the storage prefix.
+    const name = c.kind === "unique" || c.kind === "noOverlap" ? n.indexName(snake(c.name)) : snake(c.name)
     const where = "whenStates" in c && c.whenStates ? ` WHERE state IN (${quoteList(c.whenStates)})` : ""
     switch (c.kind) {
       case "unique":

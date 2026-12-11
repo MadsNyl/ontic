@@ -7,7 +7,7 @@
  * times Postgres cannot store.
  */
 // @effect-diagnostics anyUnknownInErrorContext:off
-import { checkConstraints, columnName, ddl, Engine, engineLayer, entity, f, fieldsOf, type Ontology, snake, tableName, viewOf, type AnyRow } from "./lib.ts"
+import { checkConstraints, columnName, ddl, Engine, engineLayer, entity, f, fieldsOf, names, type Ontology, snake, tableName, viewOf, type AnyRow } from "./lib.ts"
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { SqlClient } from "effect/sql"
@@ -166,14 +166,15 @@ describe("Postgres enforces the generated constraints", () => {
           const rows = fixtures(ids)
           const setup = prerequisites(rows)
           const row = rows[c.entity]!
-          const name = snake(c.name)
+          // Index-backed rules carry the storage prefix (their names are schema-wide).
+          const name = c.kind === "ordered" ? snake(c.name) : names().indexName(snake(c.name))
           if (c.kind === "ordered") {
             expect(yield* trySql(...setup, insert(c.entity, "candidate", row))).toBe(accepted)
             expectRefused(yield* trySql(...setup, insert(c.entity, "candidate", { ...row, [c.after]: row[c.before]! })), "23514", name)
           } else {
             const pair = constraintPairs[c.name]
             if (!pair) throw new Error(`No witness pair for ${c.name}`)
-            for (const masked of pair.mask ?? []) setup.push(raw(`DROP INDEX IF EXISTS ${snake(masked)}`))
+            for (const masked of pair.mask ?? []) setup.push(raw(`DROP INDEX IF EXISTS "${names().indexName(snake(masked))}"`))
             setup.push(insert(c.entity, "first", row))
             expect(yield* trySql(...setup, insert(c.entity, "second", { ...row, ...pair.good }))).toBe(accepted)
             expectRefused(yield* trySql(...setup, insert(c.entity, "second", { ...row, ...pair.bad })), pair.code, name)
