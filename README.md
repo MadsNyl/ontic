@@ -33,10 +33,10 @@ Node 22.18 or later. Ontic ships compiled ESM with type declarations.
 
 ## Quickstart
 
+A spec: tasks that someone other than their owner approves (`tasks.ts`).
+
 ```ts
-import { Effect } from "effect"
-import { builders, defineOntology, entity, f, lint } from "ontic"
-import { makeEngine, pgliteLayer } from "ontic/postgres"
+import { builders, defineOntology, entity, f } from "ontic"
 
 const entities = { Task: entity({ fields: { title: f.text(), owner: f.text() }, states: ["Draft", "Submitted", "Approved"], initial: "Draft", final: ["Approved"] }) }
 const { action, guard } = builders<typeof entities>()
@@ -57,8 +57,34 @@ export const tasks = defineOntology({
   },
   timers: {}, seeds: {}, scenarios: []
 })
+```
+
+Run it in memory, with no database: the interpreter is pure, `Interpreter`
+is its Effect API, and a refusal is a typed error.
+
+```ts
+import { Effect } from "effect"
+import { emptyStore, Interpreter, lint } from "ontic"
+import { tasks } from "./tasks.ts"
 
 console.log(lint(tasks).filter((x) => x.severity === "error")) // []
+
+const program = Effect.gen(function*() {
+  const written = yield* Interpreter.execute(tasks, emptyStore(tasks), { action: "write", actor: { role: "Writer" }, input: { title: "Ship 0.1.0", owner: "ann" } })
+  const submitted = yield* Interpreter.execute(tasks, written.store, { action: "submit", actor: { role: "Writer" }, target: written.subject })
+  const own = yield* Effect.flip(Interpreter.execute(tasks, submitted.store, { action: "approve", actor: { role: "Approver", id: "ann" }, target: written.subject }))
+  console.log(own._tag, own._tag === "Refused" ? own.violations[0]!.message : "") // Refused Nobody approves their own task
+})
+await Effect.runPromise(program.pipe(Interpreter.at(Date.UTC(2027, 0, 4))))
+```
+
+Run it on a database: the engine keeps the world in Postgres (here PGlite,
+in memory), with the generated schema enforcing the rules a second time.
+
+```ts
+import { Effect } from "effect"
+import { makeEngine, pgliteLayer } from "ontic/postgres"
+import { tasks } from "./tasks.ts"
 
 const program = Effect.gen(function*() {
   const engine = yield* makeEngine(tasks) // creates the schema in an empty database
@@ -68,10 +94,10 @@ const program = Effect.gen(function*() {
   const own = yield* engine.run({ action: "approve", actor: { role: "Approver", id: "ann" }, target: task })
   console.log(own.outcome.ok ? "approved" : own.outcome.violations[0]!.message) // Nobody approves their own task
 })
-Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(pgliteLayer())))
+await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(pgliteLayer())))
 ```
 
-A full example with every layer, a v1 → v2 migration and the CLI is in [`examples/library`](examples/library).
+A full example with every layer, a v1 → v2 migration and the CLI is in [`examples/library`](https://github.com/MadsNyl/ontic/tree/v0.1.0/examples/library).
 
 ## Status
 
@@ -91,13 +117,13 @@ Semantic versioning applies to the stable parts. Experimental parts may change i
 
 ## Documentation
 
-- [Concepts](docs/concepts.md): the layers, one by one.
-- [Semantics](docs/semantics.md): how an action runs, the two gates, timers, the outbox.
-- [Effect integration](docs/effect.md): Schemas, typed refusals, the `Interpreter` API, the engine as a service, clocks.
-- [Postgres engine and CLI](docs/postgres.md): startup policy, storage names, the clock contract, `ontic.config.ts`.
-- [Migrations](docs/migrations.md): the workflow and what a migration does (experimental).
-- [Limits](docs/limits.md): the whole world in memory, one lock per database, the supported toolchain.
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- [Concepts](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/concepts.md): the layers, one by one.
+- [Semantics](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/semantics.md): how an action runs, the two gates, timers, the outbox.
+- [Effect integration](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/effect.md): Schemas, typed refusals, the `Interpreter` API, the engine as a service, clocks.
+- [Postgres engine and CLI](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/postgres.md): startup policy, storage names, the clock contract, `ontic.config.ts`.
+- [Migrations](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/migrations.md): the workflow and what a migration does (experimental).
+- [Limits](https://github.com/MadsNyl/ontic/blob/v0.1.0/docs/limits.md): the whole world in memory, one lock per database, the supported toolchain.
+- [Changelog](https://github.com/MadsNyl/ontic/blob/v0.1.0/CHANGELOG.md) · [Contributing](https://github.com/MadsNyl/ontic/blob/v0.1.0/CONTRIBUTING.md)
 
 ## Credits
 

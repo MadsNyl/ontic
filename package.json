@@ -24,6 +24,10 @@
     "type": "git",
     "url": "git+https://github.com/MadsNyl/ontic.git"
   },
+  "homepage": "https://github.com/MadsNyl/ontic#readme",
+  "bugs": {
+    "url": "https://github.com/MadsNyl/ontic/issues"
+  },
   "sideEffects": false,
   "files": [
     "dist",
