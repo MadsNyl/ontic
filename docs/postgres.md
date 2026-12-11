@@ -96,8 +96,13 @@ outbox for your own delivery (`engine.outbox` lists them).
 
 ## The CLI
 
-`ontic` reads `ontic.config.ts` (or `--config <file>`), loaded through Node's
-type stripping:
+`ontic` reads `ontic.config.ts` (or `--config <file>`). Node loads it
+directly, through its built-in type stripping (Node 22.18 or later), so the
+config and every module it imports must be TypeScript Node can run as it
+is: erasable syntax only (no `enum`, `namespace`, parameter properties or
+`import x = require(...)`), relative imports with their `.ts` extension, and
+packages that resolve from the config's directory. A plain `ontic.config.js`
+works too.
 
 ```ts
 import { defineConfig } from "ontic/cli"

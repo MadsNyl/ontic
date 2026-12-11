@@ -24,7 +24,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import type { SpecHistory } from "../migrate.ts"
 import { type Names, names } from "../sql/names.ts"
-import { pgliteLayer, postgresLayer } from "../postgres/layers.ts"
+import { type DriverMissing, pgliteLayer, postgresLayer } from "../postgres/layers.ts"
 import { applyMigration, dryRunMigration, formatPlan, type MigrationOptions } from "../postgres/migrator.ts"
 import { withStorage } from "../postgres/storage.ts"
 import { at, type LoadedConfig } from "./config.ts"
@@ -86,7 +86,7 @@ export const runMigrate = async (
   const spec = config.spec
   const storage = withStorage(config.storage ?? {})
   const migrationOptions: MigrationOptions = { clock: config.clock ?? "wall", ...(config.newId ? { newId: config.newId } : {}) }
-  const runOn = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>, layer: Layer.Layer<SqlClient.SqlClient, SqlError.SqlError>) =>
+  const runOn = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>, layer: Layer.Layer<SqlClient.SqlClient, SqlError.SqlError | DriverMissing>) =>
     Effect.runPromise(effect.pipe(storage, Effect.provide(layer), Effect.orDie) as Effect.Effect<A>)
 
   // A database already at this version has nothing to migrate: said, and not a failure.

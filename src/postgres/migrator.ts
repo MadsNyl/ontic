@@ -22,7 +22,7 @@
  * plan before the transaction commits.
  */
 import { migrationSql, type MigrationSql } from "../sql/migration.ts"
-import { columnName, ddl, type DbSchema, prelude, schemaOf, snake, sqlFindings, tableName } from "../sql/ddl.ts"
+import { columnName, ddl, type DbSchema, prelude, schemaOf, snake, type SpecShape, sqlFindings, tableName } from "../sql/ddl.ts"
 import { freshInstallDifferences } from "./catalog.ts"
 import type { Names } from "../sql/names.ts"
 import { Storage } from "./storage.ts"
@@ -1037,6 +1037,31 @@ export const startup = (o: Ontology, options: StartupOptions) =>
             plan: yield* applyOwned(o, options.history, options).pipe(Effect.mapError((e) => new MigrationError({ message: `Refusing to start: ${e.message}`, ...(e.report ? { report: e.report } : {}) })))
           } as StartupResult
       }
+    }))
+  }).pipe(Effect.mapError(fail))
+
+/**
+ * Install a world as version `spec` of a spec held it, in one transaction:
+ * the schema of that version (snapshot or spec), the rows, the stamp, the
+ * clock, the id sequence and, when given, the timer schedule. For fixtures,
+ * tests and demos of older versions (a migration's starting point); refused
+ * on a database that already has tables of that version.
+ */
+export const installWorld = (
+  spec: SpecShape,
+  world: { readonly store: Store; readonly now: number; readonly schedule?: ReadonlyArray<Due> }
+) =>
+  Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+    const n = yield* Storage
+    const shape = "glossary" in spec ? snapshot(spec) : spec
+    return yield* sql.withTransaction(Effect.gen(function*() {
+      yield* lock
+      for (const statement of ddl(shape, n).statements) yield* run(statement)
+      yield* writeWorld(shape, undefined, world.store)
+      for (const [k, v] of [["spec_version", String(shape.version)], ["spec_hash", shape.hash], ["now", String(world.now)], ["seq", String(world.store.seq)], ["lock_key", String(n.lockKey)]] as const) yield* setMeta(k, v)
+      yield* run(timersDdl(n))
+      for (const d of world.schedule ?? []) yield* run(`INSERT INTO ${n.timers} (timer, entity, row_id, due_at) VALUES ($1, $2, $3, $4)`, [d.timer, d.entity, d.id, d.at])
     }))
   }).pipe(Effect.mapError(fail))
 

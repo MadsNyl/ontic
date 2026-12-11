@@ -6,7 +6,12 @@ import { type DeliveryOptions, type EngineOptions, makeEngineWith } from "../src
 export * from "../src/index.ts"
 export * from "../src/migrations.ts"
 export * from "../src/sql/index.ts"
-export * from "../src/postgres/index.ts"
+// The engine package's internals too (ontic/postgres exports a supported subset).
+export * from "../src/postgres/engine.ts"
+export * from "../src/postgres/migrator.ts"
+export * from "../src/postgres/catalog.ts"
+export * from "../src/postgres/layers.ts"
+export * from "../src/postgres/storage.ts"
 export * from "../src/fingerprints.ts"
 export type { DeliveryControls, DeliveryMessage, DeliveryOptions, FlushResult } from "../src/postgres/unstable.ts"
 export { Delivery, deliveringEngineLayer, makeDeliveringEngine } from "../src/postgres/unstable.ts"

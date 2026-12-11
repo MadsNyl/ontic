@@ -20,6 +20,23 @@ export {
   type RunResult,
   scheduler
 } from "./engine.ts"
-export * from "./layers.ts"
-export * from "./migrator.ts"
-export * from "./storage.ts"
+export { DriverMissing, pgliteLayer, postgresLayer } from "./layers.ts"
+export {
+  applyMigration,
+  createSchema,
+  dryRunMigration,
+  formatPlan,
+  installWorld,
+  loadWorld,
+  MigrationError,
+  type MigrationOptions,
+  type MigrationPlan,
+  type MigrationStep,
+  planMigration,
+  startup,
+  type StartupOptions,
+  type StartupResult,
+  type UnstampedAdapter,
+  writeWorld
+} from "./migrator.ts"
+export { Storage, storageLayer, withStorage } from "./storage.ts"

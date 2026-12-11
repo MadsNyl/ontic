@@ -22,9 +22,12 @@ Fields are Effect Schemas, refusals are typed errors, and running is an Effect.
 
 ```sh
 pnpm add ontic effect@4.2.1
-pnpm add @effect/sql-pglite @electric-sql/pglite@0.5.17   # for ontic/postgres on PGlite
-pnpm add @effect/sql-pg                                   # or on Postgres
+pnpm add @effect/sql-pglite@4.2.1 @electric-sql/pglite@0.5.17   # for ontic/postgres on PGlite
+pnpm add @effect/sql-pg@4.2.1                                   # or on Postgres
 ```
+
+These are the versions Ontic is tested with (`effect` is a peer dependency,
+`~4.2.1`; the drivers are optional peers, loaded only when used).
 
 Node 22.18 or later. Ontic ships compiled ESM with type declarations.
 

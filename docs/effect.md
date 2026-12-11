@@ -63,7 +63,8 @@ const program = Effect.gen(function*() {
 
 - `pgliteLayer({ dataDir })` and `postgresLayer(url)` load their drivers
   (`@effect/sql-pglite`, `@effect/sql-pg`, optional peer dependencies) only
-  when built. Any Postgres `SqlClient` layer works; PGlite needs the
+  when built; a missing one fails the layer with `DriverMissing`, which names
+  the packages to install. Any Postgres `SqlClient` layer works; PGlite needs the
   `btree_gist` extension (the exclusion constraints use it).
 - Engine errors are one tagged error, `EngineError`; migration refusals are
   `MigrationError` with the plan's report.
