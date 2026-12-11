@@ -9,7 +9,17 @@
   "engines": {
     "node": ">=22.18"
   },
-  "keywords": ["effect", "ontology", "dsl", "domain-model", "skos", "shacl", "model-checking", "postgres", "migrations"],
+  "keywords": [
+    "effect",
+    "ontology",
+    "dsl",
+    "domain-model",
+    "skos",
+    "shacl",
+    "model-checking",
+    "postgres",
+    "migrations"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/MadsNyl/ontic.git"
@@ -22,7 +32,7 @@
     "LICENSE"
   ],
   "bin": {
-    "ontic": "./dist/cli/bin.js"
+    "ontic": "dist/cli/bin.js"
   },
   "exports": {
     ".": {
@@ -70,9 +80,15 @@
     "effect": "~4.2.1"
   },
   "peerDependenciesMeta": {
-    "@effect/sql-pg": { "optional": true },
-    "@effect/sql-pglite": { "optional": true },
-    "@electric-sql/pglite": { "optional": true }
+    "@effect/sql-pg": {
+      "optional": true
+    },
+    "@effect/sql-pglite": {
+      "optional": true
+    },
+    "@electric-sql/pglite": {
+      "optional": true
+    }
   },
   "dependencies": {
     "acorn": "8.19.0"

@@ -1,0 +1,105 @@
+# Ontic
+
+Ontic is a TypeScript DSL for writing an application's domain as an ontology, on [Effect](https://effect.website).
+A spec climbs a ladder of layers: glossary, taxonomy, relations, constraints, invariants, behaviour and scenarios. Each layer may only use what the layers below it define.
+The same spec is linted, played as acceptance scenarios, model checked, exported to SKOS, OWL, SHACL and Mermaid, and run by a pure interpreter that refuses any action breaking a rule.
+An experimental Postgres engine runs the spec on a database, with the generated schema enforcing the rules a second time, and migrates stored data when the spec changes.
+Fields are Effect Schemas, refusals are typed errors, and running is an Effect.
+
+## The ladder
+
+| Layer | Standard it mirrors | What you write | Enforced by |
+|---|---|---|---|
+| 1 Glossary | controlled vocabulary | terms, definitions, labels, synonyms | lint: every name above is a term |
+| 2 Taxonomy | SKOS broader/narrower | `narrower: broader` | lint: every entity and role placed; `kind` values classified |
+| 3 Relations | RDFS domain/range | entities, fields (`f.*`, Effect Schemas), states | shape check, Schema decode, foreign keys, CHECK |
+| 4 Constraints | OWL functional, disjoint, oneOf | `unique`, `noOverlap`, `disjoint`, `ordered` | ledger before commit; UNIQUE, EXCLUDE, CHECK |
+| 5 Invariants | SHACL (closed world) | rules over the whole world | ledger before commit; the model checker |
+| 6 Behaviour | statecharts | roles, actions, guards, effects, timers, services | the interpreter |
+| 7 Scenarios | acceptance tests | seeds and stories | the scenario runner; coverage lint |
+
+## Install
+
+```sh
+pnpm add ontic effect@4.2.1
+pnpm add @effect/sql-pglite @electric-sql/pglite@0.5.17   # for ontic/postgres on PGlite
+pnpm add @effect/sql-pg                                   # or on Postgres
+```
+
+Node 22.18 or later. Ontic ships compiled ESM with type declarations.
+
+## Quickstart
+
+```ts
+import { Effect } from "effect"
+import { builders, defineOntology, entity, f, lint } from "ontic"
+import { makeEngine, pgliteLayer } from "ontic/postgres"
+
+const entities = { Task: entity({ fields: { title: f.text(), owner: f.text() }, states: ["Draft", "Submitted", "Approved"], initial: "Draft", final: ["Approved"] }) }
+const { action, guard } = builders<typeof entities>()
+const term = (kind: "entity" | "state" | "role" | "action", definition: string) => ({ kind, definition })
+
+export const tasks = defineOntology({
+  name: "Tasks", namespace: "https://example.org/tasks#", version: 1,
+  glossary: { Task: term("entity", "Work someone must approve."), Draft: term("state", "Being written."), Submitted: term("state", "Waiting for approval."), Approved: term("state", "Done."), Writer: term("role", "Writes tasks."), Approver: term("role", "Approves tasks."), write: term("action", "Write a task."), submit: term("action", "Ask for approval."), approve: term("action", "Approve a task.") },
+  taxonomy: { Task: "Thing", Writer: "Thing", Approver: "Thing" },
+  entities,
+  roles: { Writer: { description: "Writes tasks" }, Approver: { description: "Approves tasks" } },
+  constraints: [{ kind: "unique", name: "uniqueTitles", entity: "Task", fields: ["title"], message: "Titles are unique" }],
+  invariants: [],
+  actions: {
+    write: action({ entity: "Task", creates: true, by: ["Writer"], description: "Write a task", input: { title: f.text(), owner: f.text() } }),
+    submit: action({ entity: "Task", from: ["Draft"], to: "Submitted", by: ["Writer"], description: "Ask for approval" }),
+    approve: action({ entity: "Task", from: ["Submitted"], to: "Approved", by: ["Approver"], description: "Approve", guards: [guard("notOwn", ({ actor, target }) => target.owner !== actor.id || "Nobody approves their own task")] })
+  },
+  timers: {}, seeds: {}, scenarios: []
+})
+
+console.log(lint(tasks).filter((x) => x.severity === "error")) // []
+
+const program = Effect.gen(function*() {
+  const engine = yield* makeEngine(tasks) // creates the schema in an empty database
+  const { outcome } = yield* engine.run({ action: "write", actor: { role: "Writer" }, input: { title: "Ship 0.1.0", owner: "ann" } })
+  const task = outcome.ok ? outcome.subject! : ""
+  yield* engine.run({ action: "submit", actor: { role: "Writer" }, target: task })
+  const own = yield* engine.run({ action: "approve", actor: { role: "Approver", id: "ann" }, target: task })
+  console.log(own.outcome.ok ? "approved" : own.outcome.violations[0]!.message) // Nobody approves their own task
+})
+Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(pgliteLayer())))
+```
+
+A full example with every layer, a v1 → v2 migration and the CLI is in [`examples/library`](examples/library).
+
+## Status
+
+| Part | Import | Status |
+|---|---|---|
+| The DSL, Schemas, builders, typed refusals, the interpreter and its Effect API, lint, scenarios, model checker, test generation and selection, exports, `describe`, version snapshots and hashes | `ontic` | stable |
+| Code fingerprints of rules and timers (acorn) | `ontic/fingerprints` | stable |
+| Postgres DDL and the names Ontic owns in a database | `ontic/sql` | stable |
+| Migrations: declarations, diff, lint, in-memory migration, upcasting, structural SQL | `ontic/migrations` | experimental |
+| The engine on Effect `SqlClient`: load, run, advance in a locked transaction; startup policy; migrator and dry run | `ontic/postgres` | experimental: upgrade one version at a time in production |
+| Outbox: `emit`, the outbox table, at-least-once semantics, decoding by version | `ontic`, `ontic/postgres` | stable (core) |
+| The outbox delivery worker | `ontic/postgres/unstable` | not public API; may change in any release |
+| CLI: `ontic lint`, `scenarios`, `explore`, `walk`, `diff`, `snapshot`, `dump`, `migrate` | `ontic` binary, `ontic/cli` | experimental |
+| HTTP API generation, an agent toolkit (actions as `effect/ai` tools), UI bindings | | not yet: they live in [Rally](https://github.com/MadsNyl/rally) and are on the roadmap |
+
+Semantic versioning applies to the stable parts. Experimental parts may change in a minor release.
+
+## Documentation
+
+- [Concepts](docs/concepts.md): the layers, one by one.
+- [Semantics](docs/semantics.md): how an action runs, the two gates, timers, the outbox.
+- [Effect integration](docs/effect.md): Schemas, typed refusals, the `Interpreter` API, the engine as a service, clocks.
+- [Postgres engine and CLI](docs/postgres.md): startup policy, storage names, the clock contract, `ontic.config.ts`.
+- [Migrations](docs/migrations.md): the workflow and what a migration does (experimental).
+- [Limits](docs/limits.md): the whole world in memory, one lock per database, the supported toolchain.
+- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+
+## Credits
+
+Ontic was extracted from [Rally](https://github.com/MadsNyl/rally), an ontology-first booking platform and the large case study for this library. The ladder of layers follows Frank Coyle's AI Engineer talk [*Why Agentic Systems Need Ontologies*](https://ai.engineer/talks/Sir59K8ZDPU-ontologies-for-agentic-systems).
+
+## License
+
+MIT © Mads Nylund
