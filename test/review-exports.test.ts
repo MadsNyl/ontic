@@ -21,6 +21,7 @@ describe("ontic/postgres exports (review M15)", () => {
       "engineLayer",
       "formatPlan",
       "installWorld",
+      "isFreshDatabase",
       "loadWorld",
       "makeEngine",
       "pgliteLayer",

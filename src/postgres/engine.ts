@@ -35,6 +35,7 @@ import type { SpecHistory } from "../migrate.ts"
 import { buildSeed } from "../scenarios.ts"
 import { tableName } from "../sql/ddl.ts"
 import { type Names, names, type StorageConfig } from "../sql/names.ts"
+import { type ActionError, classify } from "../run.ts"
 import { snapshot as specSnapshot } from "../version.ts"
 import { type Change, defaultIds, type Store } from "../world.ts"
 import { describeError, formatPlan, loadWorld, saveSchedule, setMeta, startup, type UnstampedAdapter, writeRows } from "./migrator.ts"
@@ -46,6 +47,20 @@ export class EngineError extends Schema.TaggedError<EngineError>()("EngineError"
 
 export interface RunResult {
   readonly outcome: Outcome
+  readonly now: number
+  /** Wall clock: the timers that were due and fired first, in the same transaction. */
+  readonly timers?: TimerReport
+}
+
+/** What `execute` returns when the action ran: the committed outcome, without the world. */
+export interface EngineExecuted {
+  /** Id of the row the action created or acted on. */
+  readonly subject: string | undefined
+  readonly changes: ReadonlyArray<Change>
+  /** Actions run as part of this one, in order (including itself). */
+  readonly ran: ReadonlyArray<string>
+  /** The messages it emitted, stored in the outbox. */
+  readonly outbox: ReadonlyArray<OutboxMessage>
   readonly now: number
   /** Wall clock: the timers that were due and fired first, in the same transaction. */
   readonly timers?: TimerReport
@@ -76,6 +91,14 @@ export interface EngineShape {
    * A refused action with nothing due writes nothing.
    */
   readonly run: (req: ActionInput) => Effect.Effect<RunResult, EngineError>
+  /**
+   * `run`, failing with the interpreter's typed errors as `Interpreter.execute`
+   * does: `Refused` (role, state, input, guards), `LedgerViolation` or
+   * `ActionCrashed`. Timers that fired first are committed either way, as
+   * with `run` (inside a caller's transaction, the failure rolls them back
+   * with it unless the caller recovers).
+   */
+  readonly execute: (req: ActionInput) => Effect.Effect<EngineExecuted, ActionError | EngineError>
   /** Whether the actor could run the action now, judged on the persisted world (a read: due timers do not fire). */
   readonly explain: (req: ActionInput) => Effect.Effect<Explanation, EngineError>
   /** The actions the actor could start on a row now, judged on the persisted world (a read). */
@@ -568,6 +591,12 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
       now: inTx(Effect.flatMap(meta("now"), (v) => timeAt(Number(v ?? 0)))),
       snapshot: inTx(view),
       run,
+      execute: (req) =>
+        Effect.flatMap(run(req), ({ outcome, now, timers }) =>
+          outcome.ok
+            ? Effect.succeed({ subject: outcome.subject, changes: outcome.changes, ran: outcome.ran, outbox: outcome.outbox, now, ...(timers ? { timers } : {}) })
+            : Effect.fail(classify(req.action, outcome.violations))
+        ),
       explain: (req) => inTx(Effect.map(view, ({ store, now }) => explain(o, store, { ...req, now }))),
       available: (entity, id, actor) => inTx(Effect.map(view, ({ store, now }) => available(o, store, entity, id, actor, now))),
       tick,

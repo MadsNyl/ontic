@@ -34,7 +34,8 @@ once another process has migrated the database.
 Where the application's database role may not change the schema (no CREATE
 on the schema, owns no table), give it `startup: "check"` and run the
 migration as a separate step, as the role that owns the schema, with an
-engine on the default `startup: "apply"` (or `ontic migrate`). The `check`
+engine on the default `startup: "apply"` (or `ontic migrate`, which creates
+the schema on an empty database the same way). The `check`
 engine runs no DDL: it starts only on data stamped with the current version,
 and refuses an empty database, older data and unstamped data, saying to run
 the `apply` step first. Grant the application's role `USAGE` on the schema,
@@ -106,6 +107,7 @@ database and moves only with `advance`.
 | `snapshot` | the persisted world at `now`, and `due`: the timers due by then. Fires nothing, writes nothing | the same, at the stored clock |
 | `explain`, `available` | judged on the persisted world at `now`; due timers do not fire, so when `due` is not empty the next `run` may answer differently | judged at the stored clock |
 | `run` | fires the timers due by `now` first, then the action, in one transaction; `RunResult.timers` reports both what fired and what is stuck | the action at the stored clock |
+| `execute` | `run`, failing with `Refused`, `LedgerViolation` or `ActionCrashed` (as `Interpreter.execute` does) instead of returning a refused outcome; timers that fired first are committed as with `run` | the same |
 | `tick` | fires what is due by `now`; writes nothing when nothing fires | retries what is overdue at the stored clock |
 | `advance` | refused | moves the clock to `to`, the next deadline (`"next"`), or `{ by }`, firing everything due on the way |
 | `nextDeadline` | the earliest deadline in the stored schedule (kept by every commit), possibly in the past (overdue or stuck work); no timer code runs | the same |
@@ -163,12 +165,12 @@ export default defineConfig({
 |---|---|
 | `ontic lint` | the ladder lint; then the snapshot directory (every file checked against the format and its hash first), this version's snapshot, the fingerprints, every migration's coverage |
 | `ontic scenarios` | play every scenario |
-| `ontic explore [--seed s] [--depth n] [--samples n]` | the bounded model checker |
-| `ontic walk [--seed s] [--walks n] [--length n]` | seeded random walks |
+| `ontic explore [--seed s] [--depth n] [--samples n] [--internal]` | the bounded model checker; `--internal` also tries the actions only the system runs, as System |
+| `ontic walk [--seed s] [--walks n] [--length n] [--internal]` | seeded random walks |
 | `ontic snapshot [--accept-code-changes]` | record `v<N>.json` and `fingerprints.json`; refuses to rewrite a recorded version or to record code changed without a revision |
 | `ontic diff [old] [new] [--raw]` | classify what changed between two versions |
 | `ontic dump --seed s --steps f --out o` | play steps and write the world as JSON (fixtures) |
-| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version |
+| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version; on an empty database, create its schema as the engine's `startup: "apply"` does |
 
 The commands exit non-zero on any error, and check every argument before they
 open a database: a flag's value is never empty, and a count (`--depth`,

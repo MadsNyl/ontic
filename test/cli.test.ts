@@ -267,6 +267,23 @@ describe("ontic migrate (F89, QA4 F118)", () => {
     expect(meta.get("spec_hash")).toBe(v1.hash)
   })
 
+  it("creates the schema on an empty database, after a dry run that leaves it empty (#7)", async () => {
+    const dir = join(tempDir("ontic-empty-"), "data")
+    await Effect.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(`SELECT 1`).unprepared).pipe(Effect.provide(pgliteLayer({ dataDir: dir })), Effect.orDie))
+    const tables = () => read<{ name: string }>(dir, `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public'`)
+    const dry = await ontic(["migrate", "--dry-run", "--db", dir])
+    expect(dry.out).toMatch(/The database is empty: migrate creates the Library v2 schema/)
+    expect(dry.ok).toBe(true)
+    expect(await tables()).toEqual([])
+    const created = await ontic(["migrate", "--db", dir])
+    expect(created.out).toMatch(/Created the Library v2 schema on the empty database/)
+    expect(created.ok).toBe(true)
+    const meta = await metaOf(dir)
+    expect(meta.get("spec_version")).toBe("2")
+    expect(meta.get("spec_hash")).toBe(snapshot(library).hash)
+    expect((await ontic(["migrate", "--db", dir])).out).toMatch(/The database is already at v2/)
+  })
+
   it("applies: the database is stamped v2 and holds the migrated world", async () => {
     const dir = copyOfV1()
     const { ok } = await ontic(["migrate", "--db", dir])

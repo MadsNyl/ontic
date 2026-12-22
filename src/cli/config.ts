@@ -52,6 +52,8 @@ export interface OnticConfig {
     /** Random walks (default 200) and their length (default 40). */
     readonly walks?: number
     readonly length?: number
+    /** Also try the actions only the system runs, as System (`--internal`). */
+    readonly internal?: boolean
   }
 }
 

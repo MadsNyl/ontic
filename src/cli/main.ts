@@ -46,7 +46,7 @@ interface Command {
 }
 
 const EXPLORE: Command = {
-  flags: { "--seed": text("<seed>"), "--depth": count, "--max-states": count, "--max": count, "--actions": text("<a,b,...>"), "--samples": count, "--rng": { kind: "integer", value: "<n>" }, "--strict": SWITCH },
+  flags: { "--seed": text("<seed>"), "--depth": count, "--max-states": count, "--max": count, "--actions": text("<a,b,...>"), "--samples": count, "--rng": { kind: "integer", value: "<n>" }, "--strict": SWITCH, "--internal": SWITCH },
   check: (has) => [
     ...(has("--rng") && !has("--samples") ? ["--rng needs --samples (it seeds the sampled inputs)"] : []),
     ...(has("--max") && has("--max-states") ? ["--max and --max-states are the same limit: give one"] : [])
@@ -58,7 +58,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   lint: { flags: { "--strict": SWITCH } },
   scenarios: { flags: {} },
   explore: EXPLORE,
-  walk: { flags: { "--seed": text("<seed>"), "--walks": count, "--length": count, "--rng": { kind: "integer", value: "<n>" }, "--ticks": { kind: "fraction", value: "<0..1>" }, "--samples": count } },
+  walk: { flags: { "--seed": text("<seed>"), "--walks": count, "--length": count, "--rng": { kind: "integer", value: "<n>" }, "--ticks": { kind: "fraction", value: "<0..1>" }, "--samples": count, "--internal": SWITCH } },
   snapshot: { flags: { "--accept-code-changes": SWITCH } },
   diff: { flags: { "--raw": SWITCH }, positionals: { max: 2, names: "[old] [new]" } },
   dump: { flags: { "--seed": text("<seed>"), "--steps": text("<file>"), "--out": text("<file>") }, check: (has) => (has("--steps") ? [] : ["`ontic dump` needs --steps <file>"]) },
@@ -274,12 +274,14 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
     }
     const t = performance.now()
     const inputs = has("samples") ? { inputs: { samples: flag("samples", 2), rng: flag("rng", 7) } } : {}
+    const internal = has("internal") || config.explore?.internal === true
     const report = command === "walk"
-      ? randomWalks(spec, seed, { walks: flag("walks", config.explore?.walks ?? 200), length: flag("length", config.explore?.length ?? 40), seed: flag("rng", 7), tickBias: flag("ticks", 0.15), ...inputs })
+      ? randomWalks(spec, seed, { walks: flag("walks", config.explore?.walks ?? 200), length: flag("length", config.explore?.length ?? 40), seed: flag("rng", 7), tickBias: flag("ticks", 0.15), internal, ...inputs })
       : explore(spec, seed, {
         depth: flag("depth", config.explore?.depth ?? 4),
         maxStates: flag("max-states", flag("max", config.explore?.maxStates ?? 200_000)),
         ...(has("actions") ? { actions: arg("actions", "").split(",") } : {}),
+        internal,
         ...inputs
       })
     console.log(`${report.mode} seed=${seed} depth=${report.depth}: ${report.states} states, ${report.transitions} transitions, ${report.attempted} attempts in ${Math.round(performance.now() - t)} ms${report.truncated ? " (truncated)" : ""}`)
@@ -289,6 +291,9 @@ export const runCli = async (argv: ReadonlyArray<string>, config: LoadedConfig):
       for (const line of formatTrace(ce.trace)) console.log(`    ${line}`)
     }
     console.log(`\nreached ${report.reachedStates.length} entity states; fired ${report.firedActions.length} actions; ${report.counterexamples.length} counterexamples`)
+    const untried = (reason: string) => report.untriedActions.filter((u) => u.reason === reason).map((u) => u.action).join(", ")
+    if (untried("system")) console.log(`not tried, only the system runs them (pass --internal to try them as System): ${untried("system")}`)
+    if (untried("noMove")) console.log(`not tried, no actor, target or input for them in any state reached: ${untried("noMove")}`)
   }
 
   if (command === "snapshot") {

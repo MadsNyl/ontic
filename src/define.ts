@@ -375,6 +375,13 @@ export interface Ontology<Es extends Entities = Entities> {
    * what is allowed).
    */
   readonly explore?: ExploreBounds
+  /**
+   * Rules (constraints and invariants) no scenario covers on purpose, each
+   * with the reason: a rule only setup data could break, which no action can.
+   * The lint accepts them instead of warning, needs a reason, and says when a
+   * scenario covers one after all. Not part of the spec's hash.
+   */
+  readonly uncovered?: Readonly<Record<string, string>>
 }
 
 export interface ExploreBounds {
