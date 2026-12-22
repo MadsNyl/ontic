@@ -107,6 +107,7 @@ database and moves only with `advance`.
 | `snapshot` | the persisted world at `now`, and `due`: the timers due by then. Fires nothing, writes nothing | the same, at the stored clock |
 | `explain`, `available` | judged on the persisted world at `now`; due timers do not fire, so when `due` is not empty the next `run` may answer differently | judged at the stored clock |
 | `run` | fires the timers due by `now` first, then the action, in one transaction; `RunResult.timers` reports both what fired and what is stuck | the action at the stored clock |
+| `execute` | `run`, failing with `Refused`, `LedgerViolation` or `ActionCrashed` (as `Interpreter.execute` does) instead of returning a refused outcome; timers that fired first are committed as with `run` | the same |
 | `tick` | fires what is due by `now`; writes nothing when nothing fires | retries what is overdue at the stored clock |
 | `advance` | refused | moves the clock to `to`, the next deadline (`"next"`), or `{ by }`, firing everything due on the way |
 | `nextDeadline` | the earliest deadline in the stored schedule (kept by every commit), possibly in the past (overdue or stuck work); no timer code runs | the same |

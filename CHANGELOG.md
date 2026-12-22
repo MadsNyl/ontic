@@ -4,6 +4,7 @@
 
 - The model checker can try the actions only the system runs (internal, or with no roles), as System: `explore(..., { internal: true })`, `randomWalks(..., { internal: true })`, `ontic explore --internal`, `ontic walk --internal`, or `explore.internal` in `ontic.config.ts`. An internal action named in `actions` / `--actions` is now tried instead of being dropped without a word. Off by default, so existing reports do not change. ([#3](https://github.com/MadsNyl/ontic/issues/3))
 - `ontic migrate` creates the schema on an empty database, with the checks and stamp of the engine's `startup: "apply"`, instead of failing with "nothing to migrate"; `--dry-run` checks it in a transaction that is rolled back. An application whose engine starts with `"check"` can use it as its migration step. `isFreshDatabase` (`ontic/postgres`, experimental) says whether a database holds nothing of the spec yet. ([#7](https://github.com/MadsNyl/ontic/issues/7))
+- `engine.execute(req)` (`ontic/postgres`, experimental): `run`, failing with the interpreter's typed errors (`Refused`, `LedgerViolation`, `ActionCrashed`) as `Interpreter.execute` does, so a refusal is handled with `Effect.catchTag("Refused", ...)` and no wrapper. It returns `EngineExecuted` (subject, changes, ran, outbox, now, timers). ([#8](https://github.com/MadsNyl/ontic/issues/8))
 - `ExploreReport.untriedActions` lists the actions that never made a move, with the reason (`system`, or `noMove`: no actor, target or input in any state reached); the CLI prints them.
 
 ## 0.1.1

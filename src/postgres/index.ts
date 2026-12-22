@@ -12,6 +12,7 @@ export {
   type ActionInput,
   Engine,
   EngineError,
+  type EngineExecuted,
   engineLayer,
   type EngineOptions,
   type EngineShape,
