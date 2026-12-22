@@ -97,6 +97,10 @@ Seeds build a starting world; scenarios are stories played step by step
 against the interpreter, with time passing (`after`) and expected refusals
 (`expect: { rejectedBy: "guardName" }`). `covers` lists the rules a scenario
 exercises; the lint warns about constraints and invariants no scenario covers.
+A rule no action can break (only setup data could) goes in the spec's
+`uncovered`, with the reason (`uncovered: { uniqueKeys: "set up from
+configuration" }`); the lint then accepts it, and warns again if a scenario
+covers it after all.
 
 ## What reads a spec
 

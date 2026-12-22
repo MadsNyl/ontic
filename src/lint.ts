@@ -254,15 +254,21 @@ export const lint = (o: Ontology): Array<Finding> => {
   // ---- 7. scenarios and coverage
   const rules = new Set([...o.constraints.map((c) => c.name), ...o.invariants.map((i) => i.name)])
   const known = new Set([...rules, ...Object.keys(o.actions), ...Object.keys(o.timers)])
-  const covered = new Set<string>()
+  const covered = new Map<string, string>()
   for (const s of o.scenarios) {
     if (!o.seeds[s.seed]) err(7, "seed", `Scenario "${s.name}" uses unknown seed ${s.seed}`)
     for (const step of s.steps) if (step.action !== "tick" && !o.actions[step.action]) err(7, "action", `Scenario "${s.name}" runs unknown action ${step.action}`)
     for (const c of s.covers) {
       if (!known.has(c)) err(7, "covers", `Scenario "${s.name}" claims to cover unknown rule ${c}`)
-      covered.add(c)
+      if (!covered.has(c)) covered.set(c, s.name)
     }
   }
-  for (const r of rules) if (!covered.has(r)) warn(7, "uncovered", `No scenario covers ${r}`)
+  const declared = o.uncovered ?? {}
+  for (const [r, reason] of Object.entries(declared)) {
+    if (!reason.trim()) err(7, "uncovered", `uncovered.${r} gives no reason`)
+    if (!rules.has(r)) err(7, "uncovered", `uncovered names unknown rule ${r}`)
+    else if (covered.has(r)) warn(7, "uncovered", `${r} is declared uncovered, but scenario "${covered.get(r)}" covers it: remove it from uncovered`)
+  }
+  for (const r of rules) if (!covered.has(r) && !(r in declared)) warn(7, "uncovered", `No scenario covers ${r}`)
   return out
 }
