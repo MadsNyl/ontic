@@ -50,6 +50,9 @@ catalog only and needs no extra permission.
 - The model checker searches what it is given: finite input domains, seeds'
   candidate inputs, and samples of open domains only when asked (`--samples`).
   It prunes nothing unless the spec declares a bound (`explore.selfInputs`).
+  Actions only the system runs (internal, or with no roles) are tried, as
+  System, only with `--internal` (`explore.internal`) or when named in
+  `--actions`; the report lists the actions it never tried, and why.
 
 ## Supported toolchain
 

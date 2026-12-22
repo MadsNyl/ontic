@@ -163,8 +163,8 @@ export default defineConfig({
 |---|---|
 | `ontic lint` | the ladder lint; then the snapshot directory (every file checked against the format and its hash first), this version's snapshot, the fingerprints, every migration's coverage |
 | `ontic scenarios` | play every scenario |
-| `ontic explore [--seed s] [--depth n] [--samples n]` | the bounded model checker |
-| `ontic walk [--seed s] [--walks n] [--length n]` | seeded random walks |
+| `ontic explore [--seed s] [--depth n] [--samples n] [--internal]` | the bounded model checker; `--internal` also tries the actions only the system runs, as System |
+| `ontic walk [--seed s] [--walks n] [--length n] [--internal]` | seeded random walks |
 | `ontic snapshot [--accept-code-changes]` | record `v<N>.json` and `fingerprints.json`; refuses to rewrite a recorded version or to record code changed without a revision |
 | `ontic diff [old] [new] [--raw]` | classify what changed between two versions |
 | `ontic dump --seed s --steps f --out o` | play steps and write the world as JSON (fixtures) |

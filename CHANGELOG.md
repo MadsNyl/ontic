@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The model checker can try the actions only the system runs (internal, or with no roles), as System: `explore(..., { internal: true })`, `randomWalks(..., { internal: true })`, `ontic explore --internal`, `ontic walk --internal`, or `explore.internal` in `ontic.config.ts`. An internal action named in `actions` / `--actions` is now tried instead of being dropped without a word. Off by default, so existing reports do not change. ([#3](https://github.com/MadsNyl/ontic/issues/3))
+- `ExploreReport.untriedActions` lists the actions that never made a move, with the reason (`system`, or `noMove`: no actor, target or input in any state reached); the CLI prints them.
+
 ## 0.1.1
 
 - `EngineOptions.startup: "check"` (`ontic/postgres`, experimental): an engine that runs no DDL, for an application whose database role may only read and write rows while a separate migration step owns the schema. It starts only on data stamped with the current version and refuses an empty database, older data and unstamped data, saying to run the `apply` step first. The default, `"apply"`, is unchanged.

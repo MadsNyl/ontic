@@ -9,7 +9,7 @@
  *
  * A second mode does long seeded random walks for depth the search cannot reach.
  */
-import type { Actor, AnyRow, Ontology, WorldView } from "./define.ts"
+import { System, type Actor, type AnyRow, type Ontology, type WorldView } from "./define.ts"
 import { DateTime } from "effect"
 import { fieldCandidates, type InputOptions } from "./inputs.ts"
 import { advance, dueTimers, execute, nextDeadline, type Violation } from "./interpreter.ts"
@@ -50,14 +50,22 @@ export interface ExploreReport {
   /** Entity.state pairs seen, and actions that succeeded at least once. */
   readonly reachedStates: ReadonlyArray<string>
   readonly firedActions: ReadonlyArray<string>
+  /**
+   * Actions that never made a move (nor fired by a timer or cascade), and why: `system` (only the system may run
+   * them: pass `internal`, or name them in `actions`), or `noMove` (no actor,
+   * target or input for them in any state reached).
+   */
+  readonly untriedActions: ReadonlyArray<{ readonly action: string; readonly reason: "system" | "noMove" }>
   readonly truncated: boolean
 }
 
 export interface ExploreOptions {
   readonly depth: number
   readonly maxStates?: number
-  /** Limit to these actions (default: every non-internal action). */
+  /** Limit to these actions (default: every action a role may run). Naming an action only the system runs tries it as System. */
   readonly actions?: ReadonlyArray<string>
+  /** Also try the actions only the system runs (internal, or with no roles), as System. */
+  readonly internal?: boolean
   /** Stop after this many distinct counterexamples. */
   readonly maxCounterexamples?: number
   /** Schema-derived samples for open-domain inputs (see inputs.ts). Off by default. */
@@ -86,14 +94,19 @@ export const movesFor = (
   /** Also try moves the spec should refuse: every role, every state, acting for others. */
   exhaustive = false,
   /** How to fill open-domain inputs the seed gives no candidates for. */
-  inputOptions: InputOptions = {}
+  inputOptions: InputOptions = {},
+  /** Also try the actions only the system runs, as System (named ones in `only` always are). */
+  internal = false
 ): Array<Move> => {
   const seed = o.seeds[seedName]!
   const moves: Array<Move> = []
   for (const [name, a] of Object.entries(o.actions)) {
-    if (a.internal || (only && !only.includes(name))) continue
-    const actors: Array<Actor> = []
-    for (const role of exhaustive ? Object.keys(o.roles).filter((r) => r !== "System") : a.by) {
+    if (only && !only.includes(name)) continue
+    const bySystem = systemOnly(a)
+    // Exhaustive (refused moves for test generation) keeps trying every role on the ones without roles, as before.
+    if (exhaustive ? !!a.internal : bySystem && !(internal || only)) continue
+    const actors: Array<Actor> = bySystem && !exhaustive ? [System] : []
+    for (const role of exhaustive ? Object.keys(o.roles).filter((r) => r !== "System") : bySystem ? [] : a.by) {
       const def = o.roles[role]
       if (!def?.identity) actors.push({ role })
       else for (const row of view.all(def.identity) as ReadonlyArray<AnyRow>) if (!def.where || def.where(row)) actors.push({ role, id: row.id })
@@ -131,6 +144,15 @@ export const movesFor = (
   }
   return moves
 }
+
+/** Only the system may run it: internal, or no role may. */
+const systemOnly = (a: { readonly internal?: boolean; readonly by: ReadonlyArray<string> }) => !!a.internal || a.by.length === 0
+
+const untried = (o: Ontology, tried: ReadonlySet<string>, fired: ReadonlySet<string>, options: { readonly actions?: ReadonlyArray<string>; readonly internal?: boolean }) =>
+  Object.entries(o.actions)
+    .filter(([name]) => !tried.has(name) && !fired.has(name) && (!options.actions || options.actions.includes(name)))
+    .map(([name, a]) => ({ action: name, reason: systemOnly(a) && !options.internal && !options.actions ? ("system" as const) : ("noMove" as const) }))
+    .sort((x, y) => x.action.localeCompare(y.action))
 
 /** Time moves: to the next deadline, and to each declared probe before it. */
 const tickMoves = (o: Ontology): Array<Move> => [
@@ -205,6 +227,7 @@ export const explore = (o: Ontology, seedName: string, options: ExploreOptions):
   const reached = new Set<string>()
   const fired = new Set<string>()
   const found = new Map<string, Counterexample>()
+  const tried = new Set<string>()
   record(o, built.store, reached)
   let frontier: Array<Node> = [{ store: built.store, now: seed.now, trace: [] }]
   let transitions = 0
@@ -215,7 +238,9 @@ export const explore = (o: Ontology, seedName: string, options: ExploreOptions):
     const next: Array<Node> = []
     for (const node of frontier) {
       const view = viewOf(o, node.store)
-      const moves: Array<Move> = [...movesFor(o, seedName, view, node.now, options.actions, false, options.inputs), ...tickMoves(o)]
+      const actionMoves = movesFor(o, seedName, view, node.now, options.actions, false, options.inputs, options.internal)
+      for (const m of actionMoves) tried.add(m.action!)
+      const moves: Array<Move> = [...actionMoves, ...tickMoves(o)]
       for (const move of moves) {
         attempted++
         const r = step(o, node, move)
@@ -252,6 +277,7 @@ export const explore = (o: Ontology, seedName: string, options: ExploreOptions):
     counterexamples: [...found.values()],
     reachedStates: [...reached].sort(),
     firedActions: [...fired].sort(),
+    untriedActions: untried(o, tried, fired, options),
     truncated
   }
 }
@@ -265,7 +291,7 @@ const prng = (seed: number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
 
-export const randomWalks = (o: Ontology, seedName: string, options: { readonly walks: number; readonly length: number; readonly seed?: number; readonly tickBias?: number; readonly inputs?: InputOptions }): ExploreReport => {
+export const randomWalks = (o: Ontology, seedName: string, options: { readonly walks: number; readonly length: number; readonly seed?: number; readonly tickBias?: number; readonly inputs?: InputOptions; readonly internal?: boolean }): ExploreReport => {
   const seed = o.seeds[seedName]
   if (!seed) throw new Error(`Unknown seed ${seedName}`)
   const built = buildSeed(o, seed)
@@ -274,12 +300,14 @@ export const randomWalks = (o: Ontology, seedName: string, options: { readonly w
   const fired = new Set<string>()
   const found = new Map<string, Counterexample>()
   const seen = new Set<string>()
+  const tried = new Set<string>()
   let transitions = 0
   let attempted = 0
   for (let w = 0; w < options.walks; w++) {
     let node: Node = { store: built.store, now: seed.now, trace: [] }
     for (let i = 0; i < options.length; i++) {
-      const moves = movesFor(o, seedName, viewOf(o, node.store), node.now, undefined, false, options.inputs)
+      const moves = movesFor(o, seedName, viewOf(o, node.store), node.now, undefined, false, options.inputs, options.internal)
+      for (const m of moves) tried.add(m.action!)
       // Try moves in random order until one is allowed; tick with some probability.
       const order = moves.map((m) => ({ m, k: random() })).sort((a, b) => a.k - b.k).map((x) => x.m)
       const ticks = tickMoves(o).sort(() => random() - 0.5)
@@ -316,6 +344,7 @@ export const randomWalks = (o: Ontology, seedName: string, options: { readonly w
     counterexamples: [...found.values()],
     reachedStates: [...reached].sort(),
     firedActions: [...fired].sort(),
+    untriedActions: untried(o, tried, fired, options),
     truncated: false
   }
 }
