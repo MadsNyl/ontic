@@ -176,10 +176,10 @@ export const runMigrate = async (
     Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: false }))
   )
   const tryCreate = Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(Effect.andThen(creating, Effect.fail(new RolledBack()))))
-    .pipe(
-      Effect.catchTag("RolledBack", () => Effect.succeed({ text: `The database is empty: migrate creates the ${version} schema (checked in a transaction that was then rolled back)`, ok: true })),
-      Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: `The database is empty, and migrate would not create the ${version} schema: ${e.message}`, ok: false }))
-    )
+    .pipe(Effect.catchTags({
+      RolledBack: () => Effect.succeed({ text: `The database is empty: migrate creates the ${version} schema (checked in a transaction that was then rolled back)`, ok: true }),
+      MigrationError: (e) => Effect.succeed({ text: `The database is empty, and migrate would not create the ${version} schema: ${e.message}`, ok: false })
+    }))
   const whenFresh = <A, E, R>(fresh: Effect.Effect<A, E, R>, otherwise: Effect.Effect<A, E, R>) =>
     isFreshDatabase(spec, history, migrationOptions.adopt).pipe(
       // A history that cannot be trusted is refused by the migration itself, with its own message.
