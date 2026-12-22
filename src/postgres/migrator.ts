@@ -563,7 +563,9 @@ export const readSchedule = Effect.gen(function*() {
 export const saveSchedule = (o: Ontology, store: Store) =>
   Effect.gen(function*() {
     const n = yield* Storage
-    yield* run(timersDdl(n))
+    // Created only when missing: every commit saves the schedule, and a role that may only write rows
+    // (startup "check") is refused even an idempotent CREATE TABLE IF NOT EXISTS.
+    if ((yield* existing([n.timers])).length === 0) yield* run(timersDdl(n))
     // Only what changed is written: deadlines that went or moved are deleted, new and moved ones inserted.
     const key = (timer: string, id: string) => `${timer}\u0000${id}`
     const stored = new Map((yield* run<{ timer: string; row_id: string; due_at: string | number }>(`SELECT timer, row_id, due_at FROM ${n.timers}`)).map((r) => [key(r.timer, r.row_id), { timer: r.timer, id: r.row_id, at: Number(r.due_at) }]))
@@ -1002,6 +1004,14 @@ export interface StartupOptions extends MigrationOptions {
   readonly seed?: string
   /** Start even when the stored data breaks rules of the current version (an explicit, logged override). */
   readonly allowBrokenData?: boolean
+  /**
+   * `apply` (default): create, migrate or adopt as the stored data needs.
+   * `check`: run no DDL and change no schema; start only on data already
+   * stamped with the current version, and refuse anything else. For an
+   * application whose database role may only read and write rows, while a
+   * separate step (run with `apply`) owns the schema.
+   */
+  readonly mode?: "apply" | "check"
 }
 
 export type StartupResult =
@@ -1017,17 +1027,26 @@ export const startup = (o: Ontology, options: StartupOptions) =>
     // Decided before this function's own transaction: a migration may only run in a transaction it owns.
     const owned = yield* Effect.exit(ownTransaction("apply"))
     return yield* sql.withTransaction(Effect.gen(function*() {
+      const check = options.mode === "check"
       yield* lock
-      yield* run(metaDdl(n))
-      yield* checkLockKey(true)
-      yield* run(outboxDdl(n))
-      for (const statement of outboxColumns(n)) yield* run(statement)
-      yield* run(timersDdl(n))
+      if (!check) {
+        yield* run(metaDdl(n))
+        yield* checkLockKey(true)
+        yield* run(outboxDdl(n))
+        for (const statement of outboxColumns(n)) yield* run(statement)
+        yield* run(timersDdl(n))
+      } else yield* checkLockKey(false)
       const current = snapshot(o)
       const unsound = sqlFindings(o, n)
       if (unsound.length) return yield* new MigrationError({ message: `Refusing to start: the ${o.name} v${current.version} schema cannot be generated: ${unsound.join("; ")}` })
       yield* refuseReservedForget(options.adopt)
       const verdict = decide(yield* inspect(o, options.history), options.history, current, options.adopt)
+      if (check) {
+        const apply = `run the engine with startup "apply" first (the application's migration step), as a role that owns the schema`
+        if (verdict.kind === "fresh") return yield* new MigrationError({ message: `Refusing to start: the database has no ${o.name} v${current.version} schema yet, and startup "check" creates none: ${apply}` })
+        if (verdict.kind === "migrate") return yield* new MigrationError({ message: `Refusing to start: the data is v${verdict.from} and needs migrating to v${current.version}, which startup "check" does not do: ${apply}` })
+        if (verdict.kind === "current" && verdict.adopted) return yield* new MigrationError({ message: `Refusing to start: the data has no version stamp, and startup "check" adopts none: ${apply}` })
+      }
       switch (verdict.kind) {
         case "refuse":
           return yield* new MigrationError({ message: `Refusing to start: ${verdict.reason}` })

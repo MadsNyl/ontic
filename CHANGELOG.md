@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- `EngineOptions.startup: "check"` (`ontic/postgres`, experimental): an engine that runs no DDL, for an application whose database role may only read and write rows while a separate migration step owns the schema. It starts only on data stamped with the current version and refuses an empty database, older data and unstamped data, saying to run the `apply` step first. The default, `"apply"`, is unchanged.
+- An action's commit no longer sends `CREATE TABLE IF NOT EXISTS` for the timer schedule when the table exists: Postgres refuses even that statement to a role without CREATE on the schema.
+
 ## 0.1.0
 
 First release, extracted from [Rally](https://github.com/MadsNyl/rally) (branch `effect-native-dsl`, through its QA round 6).

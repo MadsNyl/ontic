@@ -1,6 +1,6 @@
 {
   "name": "ontic",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An ontology-first DSL on Effect: one spec, from glossary to behaviour, that lints, model checks, runs on Postgres and migrates its own data.",
   "license": "MIT",
   "author": "Mads Nylund",
