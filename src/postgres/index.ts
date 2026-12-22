@@ -27,6 +27,7 @@ export {
   dryRunMigration,
   formatPlan,
   installWorld,
+  isFreshDatabase,
   loadWorld,
   MigrationError,
   type MigrationOptions,

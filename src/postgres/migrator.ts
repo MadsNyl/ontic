@@ -1141,6 +1141,14 @@ export const installWorld = (
     }))
   }).pipe(Effect.mapError(fail))
 
+/**
+ * Whether the database holds nothing of the spec yet (no version stamp, no
+ * rows): what `startup` "apply" creates the schema on, and what
+ * `applyMigration` refuses as having nothing to migrate. A read.
+ */
+export const isFreshDatabase = (target: Ontology, history: SpecHistory, adopt?: UnstampedAdapter) =>
+  Effect.map(inspect(target, history), (stored) => decide(stored, history, snapshot(target), adopt).kind === "fresh").pipe(Effect.mapError(fail))
+
 /** Create a fresh database at the target version (no data). */
 export const createSchema = (target: Ontology) =>
   Effect.gen(function*() {

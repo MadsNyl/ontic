@@ -19,7 +19,7 @@
  * and used. A PGlite directory that does not exist is refused (opening it
  * would create a database).
  */
-import { Effect, type Layer } from "effect"
+import { Data, Effect, type Layer } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { randomUUID } from "node:crypto"
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -28,7 +28,7 @@ import { dirname, join, resolve } from "node:path"
 import type { SpecHistory } from "../migrate.ts"
 import { type Names, names } from "../sql/names.ts"
 import { type DriverMissing, pgliteLayer, postgresLayer } from "../postgres/layers.ts"
-import { applyMigration, dryRunMigration, formatPlan, type MigrationOptions } from "../postgres/migrator.ts"
+import { applyMigration, dryRunMigration, formatPlan, isFreshDatabase, type MigrationOptions, startup } from "../postgres/migrator.ts"
 import { withStorage } from "../postgres/storage.ts"
 import { at, type LoadedConfig } from "./config.ts"
 
@@ -137,6 +137,9 @@ const showUrl = (url: URL) => {
 const staleWarning = (dir: string, pid: number) =>
   `Warning: ${dir} has a postmaster.pid naming process ${pid}, which is not running: a process that ended without closing the database left it behind. Nothing has the directory open; going ahead.`
 
+/** Ends a dry run's transaction so what it did is rolled back. */
+class RolledBack extends Data.TaggedError("RolledBack") {}
+
 export const runMigrate = async (
   config: LoadedConfig,
   history: SpecHistory,
@@ -150,7 +153,7 @@ export const runMigrate = async (
 
   // A database already at this version has nothing to migrate: said, and not a failure.
   const upToDate = (message: string | undefined) => message !== undefined && /already at v\d+$/.test(message)
-  const dryRun = Effect.map(dryRunMigration(spec, history, migrationOptions), (r) => ({
+  const dryRunning = Effect.map(dryRunMigration(spec, history, migrationOptions), (r) => ({
     text: r.upToDate || upToDate(r.error) ? `The database is already at v${spec.version ?? 1}` : [
         ...(r.plan ? [formatPlan(r.plan)] : []),
         r.applied
@@ -160,10 +163,31 @@ export const runMigrate = async (
     ok: r.applied || upToDate(r.error)
   }))
   // One transaction: at the current version it only checks (and writes nothing); storage 0.1.0 does not upgrade is refused.
-  const apply = applyMigration(spec, history, migrationOptions).pipe(
+  const migrating = applyMigration(spec, history, migrationOptions).pipe(
     Effect.map((plan) => ({ text: formatPlan(plan), ok: true })),
     Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: upToDate(e.message) }))
   )
+  // An empty database gets the schema the engine's startup "apply" creates (the same checks, the same stamp),
+  // so an application whose engine starts with "check" can use this command as its migration step.
+  const version = `${spec.name} v${spec.version ?? 1}`
+  const creating = startup(spec, { history, mode: "apply", ...migrationOptions })
+  const create = creating.pipe(
+    Effect.as({ text: `Created the ${version} schema on the empty database`, ok: true }),
+    Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: e.message, ok: false }))
+  )
+  const tryCreate = Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(Effect.andThen(creating, Effect.fail(new RolledBack()))))
+    .pipe(
+      Effect.catchTag("RolledBack", () => Effect.succeed({ text: `The database is empty: migrate creates the ${version} schema (checked in a transaction that was then rolled back)`, ok: true })),
+      Effect.catchTag("MigrationError", (e) => Effect.succeed({ text: `The database is empty, and migrate would not create the ${version} schema: ${e.message}`, ok: false }))
+    )
+  const whenFresh = <A, E, R>(fresh: Effect.Effect<A, E, R>, otherwise: Effect.Effect<A, E, R>) =>
+    isFreshDatabase(spec, history, migrationOptions.adopt).pipe(
+      // A history that cannot be trusted is refused by the migration itself, with its own message.
+      Effect.catchTag("MigrationError", () => Effect.succeed(false)),
+      Effect.flatMap((empty) => (empty ? fresh : otherwise))
+    )
+  const apply = whenFresh(create, migrating)
+  const dryRun = whenFresh(tryCreate, dryRunning)
 
   if (options.disposable && !options.dryRun) {
     console.log(`--disposable needs --dry-run: nothing was run`)

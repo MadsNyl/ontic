@@ -34,7 +34,8 @@ once another process has migrated the database.
 Where the application's database role may not change the schema (no CREATE
 on the schema, owns no table), give it `startup: "check"` and run the
 migration as a separate step, as the role that owns the schema, with an
-engine on the default `startup: "apply"` (or `ontic migrate`). The `check`
+engine on the default `startup: "apply"` (or `ontic migrate`, which creates
+the schema on an empty database the same way). The `check`
 engine runs no DDL: it starts only on data stamped with the current version,
 and refuses an empty database, older data and unstamped data, saying to run
 the `apply` step first. Grant the application's role `USAGE` on the schema,
@@ -168,7 +169,7 @@ export default defineConfig({
 | `ontic snapshot [--accept-code-changes]` | record `v<N>.json` and `fingerprints.json`; refuses to rewrite a recorded version or to record code changed without a revision |
 | `ontic diff [old] [new] [--raw]` | classify what changed between two versions |
 | `ontic dump --seed s --steps f --out o` | play steps and write the world as JSON (fixtures) |
-| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version |
+| `ontic migrate [--dry-run [--disposable]] [--db dir]` | bring the database (`--db`, else the URL variable, else the config's PGlite directory) to this version; on an empty database, create its schema as the engine's `startup: "apply"` does |
 
 The commands exit non-zero on any error, and check every argument before they
 open a database: a flag's value is never empty, and a count (`--depth`,
