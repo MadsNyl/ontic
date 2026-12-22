@@ -152,6 +152,16 @@ export interface EngineOptions {
    * engine, or by a spec that has since changed, is not served silently.
    */
   readonly allowBrokenData?: boolean
+  /**
+   * `apply` (default): at startup, create the schema of an empty database,
+   * migrate data of an older version, or adopt unstamped data.
+   * `check`: run no DDL. Start only on data already stamped with the current
+   * version, and refuse an empty database, older data or unstamped data with
+   * what to do. For an application whose database role can only read and
+   * write rows, while its migration step runs an engine with `apply` as the
+   * role that owns the schema.
+   */
+  readonly startup?: "apply" | "check"
 }
 
 export class Engine extends Context.Service<Engine, EngineShape>()("ontic/postgres/Engine") {}
@@ -312,7 +322,8 @@ export const makeEngineWith = (o: Ontology, options: EngineOptions, delivery?: D
       newId,
       ...(options.seed !== undefined ? { seed: options.seed } : {}),
       ...(options.adopt ? { adopt: options.adopt } : {}),
-      ...(options.allowBrokenData ? { allowBrokenData: true } : {})
+      ...(options.allowBrokenData ? { allowBrokenData: true } : {}),
+      ...(options.startup ? { mode: options.startup } : {})
     })).pipe(Effect.mapError(fail))
     if (started.kind === "fresh") yield* Effect.logInfo(`Created the ${o.name} v${current.version} schema${started.seeded ? ` with seed ${options.seed}` : ""}`)
     if (started.kind === "current" && started.stamped) yield* Effect.logInfo(`Stamped unversioned data as ${o.name} v${current.version}`)

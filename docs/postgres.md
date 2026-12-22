@@ -29,6 +29,18 @@ meta table and every table any known version had:
 Every later transaction checks the stamp again, so an engine refuses to write
 once another process has migrated the database.
 
+### A role that may only read and write rows
+
+Where the application's database role may not change the schema (no CREATE
+on the schema, owns no table), give it `startup: "check"` and run the
+migration as a separate step, as the role that owns the schema, with an
+engine on the default `startup: "apply"` (or `ontic migrate`). The `check`
+engine runs no DDL: it starts only on data stamped with the current version,
+and refuses an empty database, older data and unstamped data, saying to run
+the `apply` step first. Grant the application's role `USAGE` on the schema,
+`SELECT, INSERT, UPDATE, DELETE` on the tables and `USAGE, SELECT` on the
+sequences, for example with `ALTER DEFAULT PRIVILEGES FOR ROLE <owner>`.
+
 ## Options
 
 | Option | Default | |
@@ -41,6 +53,7 @@ once another process has migrated the database.
 | `storage` | the `Storage` reference (prefix `ontic`) | `{ prefix, lockKey }` |
 | `adopt` | none | an `UnstampedAdapter` for data written before Ontic stamped it |
 | `allowBrokenData` | false | start on current-version data that breaks a rule |
+| `startup` | `"apply"` | `"check"`: run no DDL, and start only on data already at the current version (above) |
 
 ## Storage names
 
